@@ -6,6 +6,7 @@ than with grep, so hand-edited files are understood the way Asterisk
 understands them.
 """
 
+import ipaddress
 import re
 from dataclasses import asdict, dataclass, field
 
@@ -14,9 +15,7 @@ from ..configengine.model import Category, Config
 from . import savenode
 
 PRIVATE_LIMIT = 2000
-REGISTRATION_HOST = "register.allstarlink.org"
 HTTP_REGISTRATION_MODULE = "res_rpt_http_registrations"
-STATPOST_URL = "http://stats.allstarlink.org/uhandler"
 DEFAULT_IAX_PORT = 4569
 
 # Interface name -> rxchannel. node-setup's names, used throughout the UI.
@@ -171,6 +170,34 @@ def registration_passwords(ws: Workspace, number: str) -> dict[str, set[str]]:
 def iax_port(ws: Workspace) -> int:
     value = ws.model("iax.conf").value("general", "bindport") if ws.exists("iax.conf") else None
     return _int(value, DEFAULT_IAX_PORT) or DEFAULT_IAX_PORT
+
+
+def bind_family(value: str) -> int | None:
+    """4 or 6 for a bindaddr value: "0.0.0.0", "::", "[::]", "[2001:db8::1]:4569", "192.0.2.1:4569"."""
+    host = value.strip()
+    if host.startswith("["):
+        host = host[1:].partition("]")[0]
+    elif host.count(":") == 1:
+        host = host.partition(":")[0]
+    try:
+        return ipaddress.ip_address(host).version
+    except ValueError:
+        return None
+
+
+def iax_bindings(ws: Workspace) -> list[str]:
+    """The bindaddr values in iax.conf [general]. None set: chan_iax2 binds 0.0.0.0 (IPv4 only)."""
+    if not ws.exists("iax.conf"):
+        return []
+    cat = ws.model("iax.conf").get("general")
+    return [v.value for v in cat.vars if v.key.lower() == "bindaddr"] if cat else []
+
+
+def iax_ipv6(ws: Workspace) -> bool:
+    """Whether chan_iax2 listens on IPv6, so app_rpt (3.11+) registers, calls
+    and takes calls over IPv6 too (res_rpt_http_registrations reads the
+    bindings through IAXBINDING())."""
+    return any(bind_family(v) == 6 for v in iax_bindings(ws))
 
 
 @dataclass

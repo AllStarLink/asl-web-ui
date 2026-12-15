@@ -32,10 +32,11 @@ import { Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
 import ExternalLinkAltIcon from "@patternfly/react-icons/dist/esm/icons/external-link-alt-icon";
 
 import { message } from "./api";
+import { useChange } from "./ChangeReview";
 import { duration } from "./format";
 import {
-  checkNet44, configureNet44, confirmNet44, migrateNet44, Net44Check, Net44Mode, Net44Ready, Net44Selection,
-  net44Status, Net44Status, removeNet44, setNet44Mode, setNet44Zone, startNet44, stopNet44,
+  checkNet44, configureNet44, confirmNet44, migrateNet44, Net44Check, net44Ipv6, Net44Ipv6, Net44Mode, Net44Ready,
+  Net44Selection, net44Status, Net44Status, removeNet44, setNet44Mode, setNet44Zone, startNet44, stopNet44,
 } from "./net44Api";
 import { PlainTextArea, PlainTextInput } from "./PlainInput";
 import { useReauth } from "./Reauth";
@@ -260,7 +261,9 @@ function SetupForm({ s, replacing, onDone, onCancel }: {
   );
 }
 
-function TunnelSettings({ s, onDone }: { s: Net44Ready; onDone: (n: Notice, next?: Net44Ready) => void }) {
+function TunnelSettings({ s, ipv6Off, onDone }: {
+  s: Net44Ready; ipv6Off: boolean; onDone: (n: Notice, next?: Net44Ready) => void;
+}) {
   const c = s.connection!;
   const [replacing, setReplacing] = useState(false);
   const [mode, setMode] = useState<Net44Mode>(c.mode);
@@ -360,6 +363,12 @@ function TunnelSettings({ s, onDone }: { s: Net44Ready; onDone: (n: Notice, next
             </p>
             <Checkbox id="net44-remove-zone" label={`Also delete the firewall zone ${s.zone_name}`} isChecked={deleteZone}
               onChange={(_e, v) => setDeleteZone(v)} />
+            {ipv6Off && (
+              <Alert variant="warning" isInline isPlain title="AllStarLink stays on IPv4 only">
+                IPv6 was turned off for the tunnel. Turn it on again in the IPv6 step of this page if other nodes
+                should reach this node over IPv6.
+              </Alert>
+            )}
           </div>
         </ModalBody>
         <ModalFooter>
@@ -372,7 +381,9 @@ function TunnelSettings({ s, onDone }: { s: Net44Ready; onDone: (n: Notice, next
   );
 }
 
-function TunnelCard({ s, onDone }: { s: Net44Ready; onDone: (n: Notice, next?: Net44Ready) => void }) {
+function TunnelCard({ s, step, onDone }: {
+  s: Net44Ready; step: number; onDone: (n: Notice, next?: Net44Ready) => void;
+}) {
   const c = s.connection!;
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -394,7 +405,7 @@ function TunnelCard({ s, onDone }: { s: Net44Ready; onDone: (n: Notice, next?: N
   const handshakeAge = t?.latest_handshake ? t.now - t.latest_handshake : null;
   return (
     <Card>
-      <CardTitle>3. Tunnel</CardTitle>
+      <CardTitle>{step}. Tunnel</CardTitle>
       <CardBody>
         <div className="asl-stack">
           <DescriptionList isHorizontal>
@@ -477,7 +488,131 @@ function TunnelCard({ s, onDone }: { s: Net44Ready; onDone: (n: Notice, next?: N
   );
 }
 
-function CheckCard() {
+// AllStarLink over IPv6: natively, beside IPv4 through the tunnel (the
+// default when this server has working IPv6 of its own), or IPv4 only, all
+// through the tunnel. A server-wide Asterisk change (iax.conf bindaddr),
+// reviewed and applied like any other node change.
+function Ipv6Card({ info, step, iaxPort, checking, onCheck, onChanged }: {
+  info: Net44Ipv6; step: number; iaxPort: number; checking: boolean; onCheck: () => void; onChanged: () => void;
+}) {
+  const [choice, setChoice] = useState(info.enabled);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [changeElement, propose] = useChange();
+  useEffect(() => setChoice(info.enabled), [info.enabled]);
+  const working = info.native.working;
+
+  const review = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (await propose("ipv6", { enabled: choice })) onChanged();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardTitle>{step}. IPv6</CardTitle>
+      <CardBody>
+        <div className="asl-stack">
+          <Content component="p">
+            44Net Connect carries IPv4 only. The nodes can also use this server's own IPv6 address directly, outside
+            the tunnel, so that other nodes can reach them over either one.
+          </Content>
+          <DescriptionList isHorizontal>
+            <DescriptionListGroup>
+              <DescriptionListTerm>This server's IPv6</DescriptionListTerm>
+              <DescriptionListDescription>
+                {working ? <><code>{info.native.address}</code> <Label color="green">Works</Label></>
+                  : <span className="asl-warn">{info.native.error}</span>}{" "}
+                <Button variant="link" isInline isLoading={checking} isDisabled={checking} onClick={onCheck}>
+                  Check again
+                </Button>
+              </DescriptionListDescription>
+            </DescriptionListGroup>
+            <DescriptionListGroup>
+              <DescriptionListTerm>AllStarLink uses</DescriptionListTerm>
+              <DescriptionListDescription>
+                {info.enabled ? "IPv6 natively and IPv4 through the tunnel" : "IPv4 only, through the tunnel"}
+              </DescriptionListDescription>
+            </DescriptionListGroup>
+          </DescriptionList>
+          <div>
+            <Switch id="net44-ipv6" label="Use IPv6 natively, outside the tunnel" isChecked={choice}
+              onChange={(_e, v) => setChoice(v)} />
+            <HelperText>
+              <HelperTextItem>
+                {working ? "Recommended: on. This server has working IPv6, so IPv6 goes directly and IPv4 through "
+                  + "the tunnel." : "Recommended: off. This server has no working IPv6 of its own."}
+              </HelperTextItem>
+            </HelperText>
+          </div>
+          {choice && !working && (
+            <Alert variant="warning" isInline title="This server has no working IPv6">
+              Its IPv6 registration fails and other nodes cannot reach it over IPv6. Turn IPv6 off unless you are
+              about to fix the IPv6 connection.
+            </Alert>
+          )}
+          {choice && (
+            <Alert variant="warning" isInline title="IPv6 does not go through the tunnel">
+              <ul>
+                <li>
+                  AllStarLink and other nodes see this server's own IPv6 address, which identifies your internet
+                  connection. The tunnel hides your IPv4 address, not this one.
+                </li>
+                <li>
+                  The 44Net firewall zone does not cover IPv6. Calls over IPv6 come in through your router's IPv6
+                  firewall and this server's usual firewall zone, so IAX2 (UDP port {iaxPort}) must be open there for
+                  them.
+                </li>
+                <li>
+                  Other nodes try IPv6 first. If your router blocks incoming IPv6, their calls still reach this node
+                  through the tunnel, a moment later.
+                </li>
+              </ul>
+            </Alert>
+          )}
+          {!choice && (
+            <Alert variant={working ? "warning" : "info"} isInline
+              title={working ? "Turning IPv6 off may not be a good idea" : "IPv4 only, through the tunnel"}>
+              <ul>
+                <li>
+                  Nodes that only have IPv6, such as those on mobile networks or behind carrier-grade NAT with native
+                  IPv6, cannot call this node, and it cannot call them.
+                </li>
+                <li>
+                  Every call goes through the 44Net server: more delay than a direct IPv6 path, and no calls at all
+                  while the tunnel is down.
+                </li>
+                <li>
+                  It applies to the whole server, not only the tunnel: IPv6 stays off if you stop or remove 44Net
+                  Connect, until you turn it on again here.
+                </li>
+              </ul>
+            </Alert>
+          )}
+          {error && <Alert variant="danger" isInline title={error} />}
+          <div className="asl-buttons">
+            <Button variant="secondary" isLoading={busy} isDisabled={busy || choice === info.enabled}
+              onClick={() => void review()}>
+              Review change
+            </Button>
+          </div>
+          <Content component="p" className="asl-sub">
+            The change takes effect when Asterisk restarts, which drops calls in progress.
+          </Content>
+        </div>
+      </CardBody>
+      {changeElement}
+    </Card>
+  );
+}
+
+function CheckCard({ step }: { step: number }) {
   const [result, setResult] = useState<Net44Check | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -497,7 +632,7 @@ function CheckCard() {
   const yes = (ok: boolean) => (ok ? <Label color="green">44Net</Label> : <Label color="orange">Not 44Net</Label>);
   return (
     <Card>
-      <CardTitle>4. Check</CardTitle>
+      <CardTitle>{step}. Check</CardTitle>
       <CardBody>
         <div className="asl-stack">
           <Content component="p">
@@ -524,14 +659,23 @@ function CheckCard() {
                   </Thead>
                   <Tbody>
                     {result.registrations.map((r) => (
-                      <Tr key={r.node}>
+                      <Tr key={`${r.node}-${r.perceived}`}>
                         <Td dataLabel="Node">{r.node}</Td>
-                        <Td dataLabel="Address AllStarLink sees"><code>{r.perceived}</code> {yes(r.on_44net)}</Td>
+                        <Td dataLabel="Address AllStarLink sees">
+                          <code>{r.perceived}</code>{" "}
+                          {r.family === 6 ? <Label color="grey">IPv6, outside the tunnel</Label> : yes(r.on_44net)}
+                        </Td>
                         <Td dataLabel="State">{r.state}</Td>
                       </Tr>
                     ))}
                   </Tbody>
                 </Table>
+              )}
+              {result.registrations.some((r) => r.family === 6) && (
+                <Content component="p" className="asl-sub">
+                  The node also registers its IPv6 address, which other nodes reach directly, outside the tunnel
+                  (see IPv6 above).
+                </Content>
               )}
             </>
           )}
@@ -550,6 +694,8 @@ export function Net44Page() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [left, setLeft] = useState<number | null>(null);
   const [migrating, setMigrating] = useState(false);
+  const [ipv6, setIpv6] = useState<Net44Ipv6 | null>(null);
+  const [ipv6Checking, setIpv6Checking] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -562,6 +708,22 @@ export function Net44Page() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The IPv6 check connects out (a few seconds without IPv6), so it runs on
+  // its own, not with every status refresh.
+  const loadIpv6 = useCallback(async () => {
+    setIpv6Checking(true);
+    try {
+      setIpv6(await net44Ipv6());
+    } catch {
+      setIpv6(null);
+    } finally {
+      setIpv6Checking(false);
+    }
+  }, []);
+  useEffect(() => {
+    void loadIpv6();
+  }, [loadIpv6]);
 
   const s = status?.available ? status : null;
   const pending = s?.checkpoint && "seconds_left" in s.checkpoint ? s.checkpoint.seconds_left : null;
@@ -639,6 +801,9 @@ export function Net44Page() {
   const st = status;
   const c = st.connection;
   const legacy = st.legacy;
+  // The IPv6 step: with a tunnel, or without one while IPv6 is still off (to turn it on again).
+  const showIpv6 = !!ipv6 && ipv6.supported && (!!c || !ipv6.enabled);
+  let step = 2;
   return (
     <>
       {head}
@@ -701,12 +866,17 @@ export function Net44Page() {
           <Card>
             <CardTitle>2. Tunnel configuration</CardTitle>
             <CardBody>
-              {c ? <TunnelSettings s={st} onDone={done} /> : <SetupForm s={st} replacing={false} onDone={done} />}
+              {c ? <TunnelSettings s={st} ipv6Off={!!ipv6 && ipv6.supported && !ipv6.enabled} onDone={done} />
+                : <SetupForm s={st} replacing={false} onDone={done} />}
             </CardBody>
           </Card>
 
-          {c && <TunnelCard s={st} onDone={done} />}
-          {c && <CheckCard />}
+          {showIpv6 && (
+            <Ipv6Card info={ipv6} step={++step} iaxPort={st.asterisk.iax_port} checking={ipv6Checking}
+              onCheck={() => void loadIpv6()} onChanged={() => void loadIpv6()} />
+          )}
+          {c && <TunnelCard s={st} step={++step} onDone={done} />}
+          {c && <CheckCard step={++step} />}
         </div>
       </PageSection>
       <Modal isOpen={migrating} onClose={() => setMigrating(false)} variant="small" aria-labelledby="net44-migrate-title">

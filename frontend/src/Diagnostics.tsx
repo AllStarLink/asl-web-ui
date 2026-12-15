@@ -83,7 +83,7 @@ function hint(f: AuthFinding): string | null {
     case "node.registration_state":
       return "Check the node password on the node's General tab against the AllStarLink portal.";
     case "node.regserver_reachable":
-      return "This server cannot reach register.allstarlink.org: check its internet connection and DNS.";
+      return "This server cannot reach the AllStarLink registration server: check its internet connection and DNS.";
     case "node.udp_port":
       return `AllStarLink sees port ${d.registered_port ?? "?"}, but Asterisk listens on ${d.bindport ?? "?"}. That is `
         + "fine if your router forwards one to the other; the inbound connection test below tells.";

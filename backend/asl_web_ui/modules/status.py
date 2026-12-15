@@ -53,6 +53,17 @@ NODES_MAX_AGE = 60.0  # fetch the node list at least this often, even without a 
 PI_THROTTLE_INTERVAL = 60.0  # ask the privileged helper for the Pi's throttle flags at most this often
 
 
+def registration_state(node: str, rows: list[dict]) -> str | None:
+    """The node's registration state across its rows. With dual-stack
+    registration (app_rpt 3.11) a node has an IPv4 and an IPv6 row, and an
+    IPv4-only network leaves the IPv6 one "Not Registered" while the node is
+    reachable: any registered row counts."""
+    states = [r["state"] for r in rows if r["username"] == node]
+    if "Registered" in states:
+        return "Registered"
+    return states[-1] if states else None
+
+
 class StatusHub:
     def __init__(self, cli: AsteriskCLI, unit_state=systemd.unit_state, interval: float = INTERVAL,
                  config_dir: str = "/etc/asterisk", state_dir: str | None = None, priv=None,
@@ -174,9 +185,9 @@ class StatusHub:
         registrations, iax_registrations = self._registrations
         data["registrations"] = registrations
         data["iax_registrations"] = iax_registrations
-        by_user = {r["username"]: r for r in registrations + iax_registrations}
+        rows = registrations + iax_registrations
         data["nodes"] = [
-            {"node": n, "private": int(n) < 2000, "registration": by_user.get(n, {}).get("state")}
+            {"node": n, "private": int(n) < 2000, "registration": registration_state(n, rows)}
             for n in nodes
         ]
         return data

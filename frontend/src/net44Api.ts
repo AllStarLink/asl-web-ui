@@ -76,8 +76,16 @@ export type Net44Check = {
   public_ip: string | null;
   public_ip_on_44net: boolean;
   public_ip_error: string | null;
-  registrations: { node: string; perceived: string; state: string; on_44net: boolean }[];
+  registrations: { node: string; perceived: string; state: string; on_44net: boolean; family: 4 | 6 | null }[];
   registrations_error: string | null;
+};
+
+// AllStarLink over IPv6, natively beside IPv4 through the tunnel (app_rpt 3.11+).
+export type Net44Ipv6 = {
+  supported: boolean;
+  enabled: boolean;
+  native: { working: boolean; address: string | null; error: string | null };
+  recommended: boolean;
 };
 
 export const net44Status = () => get<Net44Status>("net44");
@@ -91,3 +99,4 @@ export const confirmNet44 = () => post<Net44Ready>("net44/confirm");
 export const stopNet44 = () => post<Net44Ready>("net44/stop");
 export const removeNet44 = (deleteZone: boolean) => del<Net44Ready>(`net44${deleteZone ? "?delete_zone=1" : ""}`);
 export const checkNet44 = () => get<Net44Check>("net44/check");
+export const net44Ipv6 = () => get<Net44Ipv6>("net44/ipv6");

@@ -172,3 +172,9 @@ def test_http_iax_mismatch():
     assert r["sections"][-1]["id"] == "public_ip"
     assert (f["id"], f["level"], f["data"]) == ("public_ip.http_iax_match", "warning",
                                                 {"http_ip": "203.0.113.5", "iax_ip": "100.64.1.2"})
+
+
+def test_registration_server_reachable_old_and_new_host():
+    for host in ("register.allstarlink.org", "provision.allstarlink.org"):
+        r = authcheck.parse_text(f"\nTesting node 2701:\n        OK: {host} is reachable (via HTTP)\n")
+        assert r["sections"][-1]["findings"][0]["id"] == "node.regserver_reachable"

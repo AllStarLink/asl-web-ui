@@ -63,7 +63,9 @@ LEGACY_UNIT = "wg-quick@wg0.service"
 LEGACY_IF = "wg0"
 CHECKPOINT = "/run/asl-web-ui-net44/checkpoint.json"
 ROUTE_TIMER = "asl-web-ui-net44-routes.timer"
-ROUTE_HOSTS = ("register.allstarlink.org", "stats.allstarlink.org", "www.allstarlink.org")
+# register./stats. before app_rpt 3.11, provision./beacon. since (dual-stack).
+ROUTE_HOSTS = ("register.allstarlink.org", "stats.allstarlink.org", "provision.allstarlink.org",
+               "beacon.allstarlink.org", "www.allstarlink.org")
 TABLE = 44
 RULE_PRIORITY = 4400
 ROLLBACK_DEFAULT = 120

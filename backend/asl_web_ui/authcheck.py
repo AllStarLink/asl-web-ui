@@ -53,7 +53,7 @@ PATTERNS: list[tuple] = [
     ("node.well_formed", r"Registration has \"node\" (\S+) which is not a number", ("node",)),
     ("node.well_formed", r"Registration has a reghost of '(.*)' which is not", ("reghost",)),
     ("node.registration_type", r"Node registration type is (\S+)", ("type",)),
-    ("node.regserver_reachable", r"register\.allstarlink\.org is (?:reachable|unreachable)", ()),
+    ("node.regserver_reachable", r"(?:register|provision)\.allstarlink\.org is (?:reachable|unreachable)", ()),
     ("node.registration_state", r"There is no apparent (HTTP|IAX) registration attempt", ("type",), {"state": None}),
     ("node.registration_state", r"(HTTP|IAX) registration state is (.*)", ("type", "state")),
     ("node.perceived_address", r"Perceived (?:HTTP|IAX) IP:PORT for this node is: (\S+)", ("address",)),

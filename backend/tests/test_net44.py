@@ -440,7 +440,42 @@ async def test_check(host, monkeypatch):
     assert status_ == 200, body
     assert body["public_ip"] == "44.31.12.34" and body["public_ip_on_44net"] is True
     assert body["registrations"][0] == {"node": "63001", "perceived": "203.0.113.24:4569", "state": "Registered",
-                                        "on_44net": False}
+                                        "on_44net": False, "family": 4}
+
+
+async def test_ipv6_choice(host, monkeypatch):
+    host.install()
+    a = await host.make()
+
+    async def working():
+        return {"working": True, "address": "2001:db8::5", "error": None}
+    monkeypatch.setattr(web_net44, "native_ipv6", working)
+    (host.etc / "iax.conf").write_text("[general]\nbindport = 4569\n")
+    status_, body = await a.call("GET", "net44/ipv6")
+    assert status_ == 200, body
+    # app_rpt 3.10 (conftest): no IPv6 to offer, whatever the network has.
+    assert body == {"supported": False, "enabled": False, "recommended": False,
+                    "native": {"working": True, "address": "2001:db8::5", "error": None}}
+
+    from asl_web_ui import servers
+    monkeypatch.setattr(servers, "installed_app_rpt", lambda: (3, 11, 0))
+    (host.etc / "iax.conf").write_text("[general]\nbindport = 4569\nbindaddr = 0.0.0.0\nbindaddr = ::\n")
+    _, body = await a.call("GET", "net44/ipv6")
+    assert body["supported"] and body["enabled"] and body["recommended"]
+
+
+def test_registration_addresses_ipv4_and_ipv6():
+    # app_rpt 3.11 prints IPv6 addresses as [address]:port (ast_sockaddr_stringify).
+    assert web_net44._on_44net("44.31.12.34:4569") and web_net44._family("44.31.12.34:4569") == 4
+    assert not web_net44._on_44net("[2001:db8::1]:4569") and web_net44._family("[2001:db8::1]:4569") == 6
+    assert web_net44._family("2001:db8::1") == 6 and web_net44._family("44.31.12.34") == 4
+    assert web_net44._family("<Unregistered>") is None and not web_net44._on_44net("<Unregistered>")
+
+
+def test_split_routes_cover_old_and_new_servers():
+    for host in ("register.allstarlink.org", "stats.allstarlink.org", "provision.allstarlink.org",
+                 "beacon.allstarlink.org"):
+        assert host in net44.ROUTE_HOSTS
 
 
 def test_backups_never_hold_the_keyfile(tmp_path, monkeypatch):

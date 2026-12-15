@@ -5,7 +5,7 @@
     POST /api/v1/diagnostics/updates/refresh       refresh apt's package lists (job)
     POST /api/v1/diagnostics/connectivity          run asl-node-auth-check (job, about 30 s)
     POST /api/v1/diagnostics/ping                  ping 8.8.8.8 four times (job)
-    POST /api/v1/diagnostics/registration-server   is register.allstarlink.org reachable?
+    POST /api/v1/diagnostics/registration-server   is the registration server reachable?
     POST /api/v1/diagnostics/nodelist/restart      restart asl3-update-nodelist.service
     POST /api/v1/diagnostics/dahdi/remove          uninstall dahdi-dkms (job)
     GET  /api/v1/diagnostics/log?lines=N           the last N lines of Asterisk's messages.log
@@ -28,7 +28,7 @@ from aiohttp import web
 
 from asl_web_ui_priv import dahdi
 
-from .. import authcheck
+from .. import authcheck, servers
 from ..privileged import PRIV_KEY, PrivError
 from ..security import SETTINGS_KEY, USER_KEY
 from ..systemd import unit_state
@@ -40,7 +40,6 @@ log = logging.getLogger("asl-web-ui.diagnostics")
 routes = web.RouteTableDef()
 
 NODELIST = "asl3-update-nodelist"
-REGISTRATION_SERVER = "http://register.allstarlink.org"
 PACKAGE_PATTERNS = ["asl-apt-repos", "asl3*", "dahdi*", "allmon3*", "cockpit*", "asl-web-ui"]
 AUTHCHECK_KEY = web.AppKey("authcheck_tool", str)
 APT_GET_KEY = web.AppKey("apt_get", str)
@@ -213,10 +212,12 @@ async def ping(request: web.Request) -> web.Response:
 
 @routes.post("/api/v1/diagnostics/registration-server")
 async def registration_server(request: web.Request) -> web.Response:
-    """asl-menu's "Check registration server" (wget --spider, 5 s)."""
+    """asl-menu's "Check registration server" (wget --spider, 5 s): the server
+    this app_rpt version registers with."""
+    url = (await asyncio.to_thread(servers.current)).registration_url
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10, connect=5)) as http:
-            async with http.get(REGISTRATION_SERVER) as resp:
+            async with http.get(url) as resp:
                 ok = resp.status < 400
                 return web.json_response({"available": ok, "status": resp.status,
                                           "message": "The AllStarLink registration server is available." if ok else

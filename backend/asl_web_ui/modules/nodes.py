@@ -6,7 +6,8 @@
     POST   /api/v1/nodes/plan          {"ops": [...]} several of them as one change
                                        (op "voter": the node's RTCM/voter clients and settings;
                                        op "savenode": backups use the node's registration password;
-                                       op "registration": every node registers over "http" or "iax")
+                                       op "registration": every node registers over "http" or "iax";
+                                       op "ipv6": AllStarLink over IPv6 too {"enabled"}, app_rpt 3.11+)
     GET    /api/v1/nodes/{node}/access                allow/deny lists (AstDB)
     POST   /api/v1/nodes/{node}/access {"list", "entry", "reason"}
     DELETE /api/v1/nodes/{node}/access/{list}/{entry}
@@ -170,6 +171,7 @@ def _describe(op: str, body: dict) -> str:
         "iax_port": "IAX port",
         "registration": f"register nodes over {str(body.get('method', '')).upper()}",
         "ami_secret": "AMI secret",
+        "ipv6": "AllStarLink over IPv6",
     }.get(op, op)
 
 
@@ -195,7 +197,7 @@ def _describe_all(ops: list[dict]) -> str:
 
 def _run(planner: Planner, op: str, body: dict) -> None:
     node = _str(body, "node") if op not in ("add", "first_run", "iax_port", "ami_secret", "enable_customizations",
-                                            "registration") else None
+                                            "registration", "ipv6") else None
     if op in ("add", "first_run"):
         kwargs = dict(password=_str(body, "password", False) or None, interface=_str(body, "interface", False),
                       duplex=_duplex(body), linktolink=_str(body, "linktolink", False),
@@ -263,6 +265,11 @@ def _run(planner: Planner, op: str, body: dict) -> None:
         planner.set_registration(_str(body, "method"))
     elif op == "ami_secret":
         planner.set_ami_secret(_str(body, "secret"))
+    elif op == "ipv6":
+        enabled = _bool(body, "enabled")
+        if enabled is None:
+            raise PlanError("enabled must be true or false.", "enabled")
+        planner.set_ipv6(enabled)
     else:
         raise PlanError(f"Unknown operation: {op}", "op")
 
