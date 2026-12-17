@@ -288,8 +288,10 @@ async def check(request: web.Request) -> web.Response:
     public_ip, ip_error = await _public_ip()
     regs, reg_error = [], None
     try:
-        regs = [{"node": r.username, "perceived": r.perceived, "state": r.state, "on_44net": _on_44net(r.perceived),
-                 "family": _family(r.perceived)}
+        # The family comes from the server's address, which app_rpt always
+        # prints: an unregistered row's perceived address is "<Unregistered>".
+        regs = [{"node": r.username, "host": r.host, "perceived": r.perceived, "state": r.state,
+                 "on_44net": _on_44net(r.perceived), "family": _family(r.host) or _family(r.perceived)}
                 for r in parse_rpt_registrations(await request.app[CLI_KEY].run("rpt show registrations"))]
     except AsteriskUnavailable as exc:
         reg_error = f"Asterisk is not running ({exc})."

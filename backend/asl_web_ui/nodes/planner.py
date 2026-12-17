@@ -933,7 +933,7 @@ class Planner:
         if port == iax_port(self.ws):
             return
         self._set_bindport(port)
-        nodes =self.ws.model(RPT).get("nodes")
+        nodes = self.ws.model(RPT).get("nodes")
         local = set(self.nodes())
         if nodes is not None:
             for v in nodes.own():

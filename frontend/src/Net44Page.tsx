@@ -659,7 +659,7 @@ function CheckCard({ step }: { step: number }) {
                   </Thead>
                   <Tbody>
                     {result.registrations.map((r) => (
-                      <Tr key={`${r.node}-${r.perceived}`}>
+                      <Tr key={`${r.node}-${r.host}`}>
                         <Td dataLabel="Node">{r.node}</Td>
                         <Td dataLabel="Address AllStarLink sees">
                           <code>{r.perceived}</code>{" "}

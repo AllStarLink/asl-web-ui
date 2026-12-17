@@ -76,7 +76,7 @@ export type Net44Check = {
   public_ip: string | null;
   public_ip_on_44net: boolean;
   public_ip_error: string | null;
-  registrations: { node: string; perceived: string; state: string; on_44net: boolean; family: 4 | 6 | null }[];
+  registrations: { node: string; host: string; perceived: string; state: string; on_44net: boolean; family: 4 | 6 | null }[];
   registrations_error: string | null;
 };
 
