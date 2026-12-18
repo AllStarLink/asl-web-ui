@@ -35,9 +35,10 @@ import { message } from "./api";
 import { useChange } from "./ChangeReview";
 import { duration } from "./format";
 import {
-  checkNet44, configureNet44, confirmNet44, migrateNet44, Net44Check, net44Ipv6, Net44Ipv6, Net44Mode, Net44Ready,
+  checkNet44, configureNet44, confirmNet44, migrateNet44, Net44Check, Net44Mode, Net44Ready,
   Net44Selection, net44Status, Net44Status, removeNet44, setNet44Mode, setNet44Zone, startNet44, stopNet44,
 } from "./net44Api";
+import { asteriskIpv6, Ipv6Info } from "./nodesApi";
 import { PlainTextArea, PlainTextInput } from "./PlainInput";
 import { useReauth } from "./Reauth";
 
@@ -493,7 +494,7 @@ function TunnelCard({ s, step, onDone }: {
 // through the tunnel. A server-wide Asterisk change (iax.conf bindaddr),
 // reviewed and applied like any other node change.
 function Ipv6Card({ info, step, iaxPort, checking, onCheck, onChanged }: {
-  info: Net44Ipv6; step: number; iaxPort: number; checking: boolean; onCheck: () => void; onChanged: () => void;
+  info: Ipv6Info; step: number; iaxPort: number; checking: boolean; onCheck: () => void; onChanged: () => void;
 }) {
   const [choice, setChoice] = useState(info.enabled);
   const [error, setError] = useState<string | null>(null);
@@ -590,7 +591,7 @@ function Ipv6Card({ info, step, iaxPort, checking, onCheck, onChanged }: {
                 </li>
                 <li>
                   It applies to the whole server, not only the tunnel: IPv6 stays off if you stop or remove 44Net
-                  Connect, until you turn it on again here.
+                  Connect, until you turn it on again here or in Asterisk › Settings.
                 </li>
               </ul>
             </Alert>
@@ -694,7 +695,7 @@ export function Net44Page() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [left, setLeft] = useState<number | null>(null);
   const [migrating, setMigrating] = useState(false);
-  const [ipv6, setIpv6] = useState<Net44Ipv6 | null>(null);
+  const [ipv6, setIpv6] = useState<Ipv6Info | null>(null);
   const [ipv6Checking, setIpv6Checking] = useState(false);
 
   const load = useCallback(async () => {
@@ -714,7 +715,7 @@ export function Net44Page() {
   const loadIpv6 = useCallback(async () => {
     setIpv6Checking(true);
     try {
-      setIpv6(await net44Ipv6());
+      setIpv6(await asteriskIpv6());
     } catch {
       setIpv6(null);
     } finally {

@@ -536,3 +536,23 @@ async def test_ipv6_needs_app_rpt_3_11(api):
     (api.etc / "iax.conf").write_text(DUAL_STACK_IAX)
     _, status_, _ = await a.change({"op": "ipv6", "enabled": False})
     assert status_ == 200
+
+
+async def test_ipv6_choice(api, monkeypatch):
+    from asl_web_ui import ipv6, servers
+
+    async def working():
+        return {"working": True, "address": "2001:db8::5", "error": None}
+    monkeypatch.setattr(ipv6, "native_ipv6", working)
+    (api.etc / "iax.conf").write_text("[general]\nbindport = 4569\n")
+    a = await api.make()
+    status_, body = await a.call("GET", "asterisk/ipv6")
+    assert status_ == 200, body
+    # app_rpt 3.10: no IPv6 to offer, whatever the network has.
+    assert body == {"supported": False, "enabled": False, "recommended": False,
+                    "native": {"working": True, "address": "2001:db8::5", "error": None}}
+
+    monkeypatch.setattr(servers, "installed_app_rpt", lambda: (3, 11, 0))
+    (api.etc / "iax.conf").write_text(DUAL_STACK_IAX)
+    _, body = await a.call("GET", "asterisk/ipv6")
+    assert body["supported"] and body["enabled"] and body["recommended"]

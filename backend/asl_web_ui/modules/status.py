@@ -39,6 +39,7 @@ from ..asterisk_cli import (
     parse_rpt_version,
     parse_uptime_seconds,
 )
+from ..ipv6 import registration_family
 from ..privileged import PRIV_KEY, PrivError
 from ..security import SETTINGS_KEY, is_group_member
 from .auth import STORAGE_KEY
@@ -62,6 +63,20 @@ def registration_state(node: str, rows: list[dict]) -> str | None:
     if "Registered" in states:
         return "Registered"
     return states[-1] if states else None
+
+
+def registration_families(node: str, rows: list[dict]) -> list[dict]:
+    """The node's registration state per address family, IPv4 first: one
+    entry, or two with dual-stack registration. A family that any row
+    registered counts as registered."""
+    states: dict[int, str] = {}
+    for r in rows:
+        family = registration_family(r["host"], r["perceived"])
+        if r["username"] != node or family is None:
+            continue
+        if states.get(family) != "Registered":
+            states[family] = r["state"]
+    return [{"family": f, "state": states[f]} for f in sorted(states)]
 
 
 class StatusHub:
@@ -187,7 +202,8 @@ class StatusHub:
         data["iax_registrations"] = iax_registrations
         rows = registrations + iax_registrations
         data["nodes"] = [
-            {"node": n, "private": int(n) < 2000, "registration": registration_state(n, rows)}
+            {"node": n, "private": int(n) < 2000, "registration": registration_state(n, rows),
+             "families": registration_families(n, rows)}
             for n in nodes
         ]
         return data

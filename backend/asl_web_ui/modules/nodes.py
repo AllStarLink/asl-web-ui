@@ -13,11 +13,13 @@
     DELETE /api/v1/nodes/{node}/access/{list}/{entry}
     DELETE /api/v1/nodes/{node}/access/{list}
     GET    /api/v1/asterisk/settings                  IAX port, AMI users
+    GET    /api/v1/asterisk/ipv6                      AllStarLink over IPv6: possible? on? does this server have IPv6?
 
 Plans are applied with POST /api/v1/changes/{id}/apply (modules/changes.py).
 Access lists take effect immediately and need no restart.
 """
 
+import asyncio
 import difflib
 import logging
 import os
@@ -27,6 +29,7 @@ from dataclasses import asdict
 from aiohttp import web
 from aiohttp_session import get_session
 
+from .. import ipv6, servers
 from ..asterisk_cli import AsteriskUnavailable
 from ..configengine.edit import Workspace
 from ..configengine.lint import lint
@@ -34,7 +37,7 @@ from ..configengine.model import load
 from ..configengine.store import Store
 from ..nodes import access, allmon3, customize, telemetry, voter
 from ..nodes.info import (
-    DUPLEX_LABELS, INTERFACE_LABELS, PRIVATE_LIMIT, all_nodes, iax_port, is_untouched_template, node_info,
+    DUPLEX_LABELS, INTERFACE_LABELS, PRIVATE_LIMIT, all_nodes, iax_ipv6, iax_port, is_untouched_template, node_info,
 )
 from ..nodes.planner import Planner, PlanError
 from ..privileged import PRIV_KEY, PrivError
@@ -514,6 +517,20 @@ async def asterisk_settings(request: web.Request) -> web.Response:
     users = planner.ami_users()
     return web.json_response({"iax_port": iax_port(ws), "ami_users": users, "ami_admin": "admin" in
                               [u.lower() for u in users]})
+
+
+@routes.get("/api/v1/asterisk/ipv6")
+async def asterisk_ipv6(request: web.Request) -> web.Response:
+    """For the IPv6 choice (Asterisk › Settings, 44Net Connect): whether
+    app_rpt can use IPv6 (3.11+), whether the nodes do (an IPv6 bindaddr in
+    iax.conf) and whether this server has working IPv6 of its own. Stock
+    app_rpt 3.11 configuration has IPv6 on; on an IPv4-only network that
+    leaves a failing IPv6 registration, so off is recommended there."""
+    supported = await asyncio.to_thread(servers.dual_stack_supported)
+    enabled = iax_ipv6(_ws(request))
+    native = await ipv6.native_ipv6()
+    return web.json_response({"supported": supported, "enabled": enabled, "native": native,
+                              "recommended": supported and native["working"]})
 
 
 def setup(app: web.Application) -> None:

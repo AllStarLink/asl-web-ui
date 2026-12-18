@@ -12,7 +12,6 @@ ASL3 appliance (asl_web_ui_priv.net44 has the details).
     POST   /api/v1/net44/stop
     DELETE /api/v1/net44?delete_zone=1            remove the tunnel (password re-entry)
     GET    /api/v1/net44/check                    the address the internet sees, registrations
-    GET    /api/v1/net44/ipv6                     AllStarLink over IPv6 (outside the tunnel): set? working?
 
 The zone always opens IAX2 on the port in iax.conf; EchoLink, VOTER/RTCM
 (on voter.conf's port) and the management services (HTTP, HTTPS, Cockpit,
@@ -23,14 +22,15 @@ Without that file (a zone made by hand), it is read from the zone.
 
 44Net Connect carries IPv4 only. With app_rpt 3.11 the nodes can also use
 the server's own IPv6 address, natively; whether they do is the "ipv6"
-node change (nodes/planner.py set_ipv6), proposed from the 44Net page.
+node change (nodes/planner.py set_ipv6), proposed from the 44Net page as
+well as Asterisk › Settings (GET /api/v1/asterisk/ipv6 says whether it is on
+and whether this server's own IPv6 works).
 
 The tunnel's private key passes through here once, on its way to the
 helper. It is never logged, recorded or sent back.
 """
 
 import asyncio
-import errno
 import ipaddress
 import json
 import logging
@@ -43,10 +43,10 @@ from aiohttp_session import get_session
 
 from asl_web_ui_priv import net44
 
-from .. import servers
 from ..asterisk_cli import AsteriskUnavailable, parse_rpt_registrations
 from ..configengine.edit import Workspace, module_state
-from ..nodes.info import iax_ipv6, iax_port
+from ..ipv6 import address_ip, registration_family
+from ..nodes.info import iax_port
 from ..privileged import PRIV_KEY, PrivError
 from ..security import SETTINGS_KEY, USER_KEY
 from .auth import recently_authenticated
@@ -60,7 +60,6 @@ DEFAULT_VOTER_PORT = 1667
 DEFAULT_AMI_PORT = 5038
 SELECTION_FILE = "net44-zone.json"
 CHOICES = ("echolink", "rtcm", *net44.MANAGEMENT, "ami")
-NO_ROUTE = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT}
 
 
 def _priv_error(exc: PrivError) -> web.Response:
@@ -258,27 +257,9 @@ async def _public_ip() -> tuple[str | None, str | None]:
         return None, f"www.allstarlink.org could not be reached ({exc.__class__.__name__})."
 
 
-def _ip(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """The address in "1.2.3.4:4569", "[2001:db8::1]:4569" or a bare address."""
-    host = address
-    if address.startswith("["):
-        host = address[1:].partition("]")[0]
-    elif address.count(":") == 1:
-        host = address.partition(":")[0]
-    try:
-        return ipaddress.ip_address(host)
-    except ValueError:
-        return None
-
-
 def _on_44net(address: str) -> bool:
-    ip = _ip(address)
+    ip = address_ip(address)
     return ip is not None and any(ip in net for net in net44.AMPRNET)
-
-
-def _family(address: str) -> int | None:
-    ip = _ip(address)
-    return ip.version if ip is not None else None
 
 
 @routes.get("/api/v1/net44/check")
@@ -291,52 +272,12 @@ async def check(request: web.Request) -> web.Response:
         # The family comes from the server's address, which app_rpt always
         # prints: an unregistered row's perceived address is "<Unregistered>".
         regs = [{"node": r.username, "host": r.host, "perceived": r.perceived, "state": r.state,
-                 "on_44net": _on_44net(r.perceived), "family": _family(r.host) or _family(r.perceived)}
+                 "on_44net": _on_44net(r.perceived), "family": registration_family(r.host, r.perceived)}
                 for r in parse_rpt_registrations(await request.app[CLI_KEY].run("rpt show registrations"))]
     except AsteriskUnavailable as exc:
         reg_error = f"Asterisk is not running ({exc})."
     return web.json_response({"public_ip": public_ip, "public_ip_on_44net": bool(public_ip) and _on_44net(public_ip),
                               "public_ip_error": ip_error, "registrations": regs, "registrations_error": reg_error})
-
-
-async def native_ipv6() -> dict:
-    """Whether this server reaches AllStarLink over IPv6 from a global address
-    of its own (a TCP connection to the registration server, which has IPv6
-    addresses). The tunnel is IPv4 only, so this is the native connection."""
-    host = servers.DUAL_STACK.registration
-    try:
-        _, writer = await asyncio.wait_for(asyncio.open_connection(host, 443, family=socket.AF_INET6), 8)
-    except socket.gaierror:
-        return {"working": False, "address": None, "error": f"{host} could not be looked up for IPv6."}
-    except asyncio.TimeoutError:
-        return {"working": False, "address": None, "error": f"{host} did not answer over IPv6."}
-    except OSError as exc:
-        return {"working": False, "address": None,
-                "error": "This server has no IPv6 connection to the internet." if exc.errno in NO_ROUTE
-                else f"{host} could not be reached over IPv6 ({exc.strerror or exc.__class__.__name__})."}
-    address = str(writer.get_extra_info("sockname")[0]).partition("%")[0]
-    writer.close()
-    try:
-        await writer.wait_closed()
-    except OSError:
-        pass
-    if not ipaddress.ip_address(address).is_global:
-        return {"working": False, "address": address,
-                "error": "This server reaches the internet over IPv6 from a private address (NAT66), so other "
-                         "nodes cannot reach it there."}
-    return {"working": True, "address": address, "error": None}
-
-
-@routes.get("/api/v1/net44/ipv6")
-async def ipv6(request: web.Request) -> web.Response:
-    """For the IPv6 choice: whether app_rpt can use IPv6, whether the nodes do
-    (iax.conf), and whether this server has working IPv6 of its own. Working
-    IPv6 makes native IPv6 (beside IPv4 through the tunnel) the recommendation."""
-    supported = await asyncio.to_thread(servers.dual_stack_supported)
-    enabled = iax_ipv6(Workspace(request.app[SETTINGS_KEY].config_dir))
-    native = await native_ipv6()
-    return web.json_response({"supported": supported, "enabled": enabled, "native": native,
-                              "recommended": supported and native["working"]})
 
 
 async def _after_ports(request: web.Request, plan, args) -> list[str]:
