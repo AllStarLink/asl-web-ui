@@ -156,7 +156,9 @@ export type Status = {
     last_reload: number | null;
   };
   versions: { asterisk?: string | null; app_rpt?: string | null };
-  nodes: { node: string; private: boolean; registration: string | null }[];
+  // families: the registration state per address family (two with app_rpt 3.11's dual-stack registration)
+  nodes: { node: string; private: boolean; registration: string | null;
+    families?: { family: 4 | 6; state: string }[] }[];
   registrations: Registration[];
   iax_registrations: Registration[];
   config: {

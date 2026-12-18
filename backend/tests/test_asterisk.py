@@ -66,9 +66,44 @@ async def test_status_collects_nodes_and_registrations():
     assert data["asterisk"]["reachable"] and data["asterisk"]["uptime"] == 10052
     assert data["versions"] == {"asterisk": "22.10.1+asl3-3.10.5-1.deb13", "app_rpt": "3.10.5"}
     assert data["nodes"] == [
-        {"node": "1999", "private": True, "registration": None},
-        {"node": "63001", "private": False, "registration": "Registered"},
+        {"node": "1999", "private": True, "registration": None, "families": []},
+        {"node": "63001", "private": False, "registration": "Registered",
+         "families": [{"family": 4, "state": "Registered"}]},
     ]
+
+
+# app_rpt 3.11 dual-stack registration: an IPv4 and an IPv6 row per node.
+DUAL_STACK = (
+    "Host                                             Username    Perceived                                        Refresh State\n"
+    "198.51.100.10:443                                63001       203.0.113.24:4569                                     179 Registered\n"
+    "[2001:db8::10]:443                               63001       <Unregistered>                                        179 Not Registered\n"
+    "2 HTTP registrations.\n"
+)
+
+
+def test_parse_dual_stack_registrations():
+    regs = cli.parse_rpt_registrations(DUAL_STACK)
+    assert [(r.host, r.username, r.perceived, r.state) for r in regs] == [
+        ("198.51.100.10:443", "63001", "203.0.113.24:4569", "Registered"),
+        ("[2001:db8::10]:443", "63001", "<Unregistered>", "Not Registered")]
+
+
+async def test_node_registered_when_any_family_is():
+    # An IPv4-only network leaves the IPv6 registration unregistered; the node still is.
+    fake = FakeCLI()
+    fake.output["rpt show registrations"] = DUAL_STACK
+    data = await status.StatusHub(fake, unit_state=unit("active")).collect(registrations=True)
+    assert data["nodes"][1] == {"node": "63001", "private": False, "registration": "Registered",
+                                "families": [{"family": 4, "state": "Registered"},
+                                             {"family": 6, "state": "Not Registered"}]}
+    assert len(data["registrations"]) == 2
+
+
+def test_registration_state():
+    rows = [{"username": "2701", "state": "Not Registered"}, {"username": "2701", "state": "Rejected"}]
+    assert status.registration_state("2701", rows) == "Rejected"
+    assert status.registration_state("2702", rows) is None
+    assert status.registration_state("2701", rows + [{"username": "2701", "state": "Registered"}]) == "Registered"
 
 
 async def test_status_asks_only_for_uptime_once_nodes_are_known():
@@ -222,3 +257,14 @@ def test_noise_filter_passes_prompt_and_typing_immediately():
     f = console.NoiseFilter()
     assert f.feed(b"Helium*CLI> ") == b"Helium*CLI> "
     assert f.feed(b"r") == b"r" and f.feed(b"pt") == b"pt"
+
+
+def test_registration_families():
+    rows = [{"username": "2701", "host": "198.51.100.10:443", "perceived": "203.0.113.24:4569", "state": "Registered"},
+            {"username": "2701", "host": "[2001:db8::10]:443", "perceived": "<Unregistered>", "state": "Rejected"},
+            {"username": "2701", "host": "[2001:db8::11]:443", "perceived": "[2001:db8::5]:4569", "state": "Registered"},
+            {"username": "2702", "host": "198.51.100.10:443", "perceived": "<Unregistered>", "state": "Rejected"}]
+    assert status.registration_families("2701", rows) == [{"family": 4, "state": "Registered"},
+                                                          {"family": 6, "state": "Registered"}]
+    assert status.registration_families("2702", rows) == [{"family": 4, "state": "Rejected"}]
+    assert status.registration_families("2703", rows) == []

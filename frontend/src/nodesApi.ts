@@ -151,6 +151,16 @@ export const removeAccess = (n: string, list: string, entry: string) =>
 export const clearAccess = (n: string, list: string) => del<AccessLists>(`nodes/${encodeURIComponent(n)}/access/${list}`);
 
 export const asteriskSettings = () => get<AsteriskSettings>("asterisk/settings");
+
+// AllStarLink over IPv6 (app_rpt 3.11+): possible, on (iax.conf binds IPv6), and
+// whether this server has working IPv6 of its own. The "ipv6" node change sets it.
+export type Ipv6Info = {
+  supported: boolean;
+  enabled: boolean;
+  native: { working: boolean; address: string | null; error: string | null };
+  recommended: boolean;
+};
+export const asteriskIpv6 = () => get<Ipv6Info>("asterisk/ipv6");
 export const asteriskAction = (action: "restart" | "start" | "stop", confirmErrors = false) =>
   post<{ done: boolean }>(`asterisk/${action}`, { confirm_errors: confirmErrors });
 export const systemAction = (action: "reboot" | "poweroff") => post<{ done: boolean }>(`system/${action}`, {});

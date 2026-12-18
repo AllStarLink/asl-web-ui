@@ -17,12 +17,13 @@ from ..configengine.edit import (
     remove_section,
     module_state, replace_value, section_end, section_vars, set_module, set_raw, var_line,
 )
+from .. import servers as allstarlink
 from ..configengine.text import ConfigText
 from . import savenode, telemetry, voter
 from .info import (
     ALL_CHANNEL_MODULES, CHANNEL_FILES, CHANNEL_MODULES, DEFAULT_IAX_PORT, HTTP_REGISTRATION_MODULE, INTERFACES,
-    PRIVATE_LIMIT, REFERENCE_KEYS, REGISTRATION_HOST, STATPOST_URL, NodeInfo, http_registration_loaded,
-    iax_port, iax_registrations, node_info, node_numbers, registration_passwords, registrations,
+    PRIVATE_LIMIT, REFERENCE_KEYS, NodeInfo, bind_family, http_registration_loaded,
+    iax_ipv6, iax_port, iax_registrations, node_info, node_numbers, registration_passwords, registrations,
 )
 
 RPT = "rpt.conf"
@@ -161,6 +162,14 @@ def _swap_number(value: str, old: str, new: str) -> str:
     return re.sub(rf"(?<!\d){re.escape(old)}(?!\d)", new, value)
 
 
+_COMMENTED_BINDADDR = re.compile(r"^;+\s*bindaddr\s*=>?\s*(?P<value>[^;\s]+)", re.I)
+_AST_TRUE = {"yes", "true", "y", "t", "1", "on"}
+
+
+def _ast_true(value: str | None) -> bool:
+    return (value or "").strip().lower() in _AST_TRUE
+
+
 def _uncomment(text: ConfigText, index: int) -> None:
     line = text.lines[index]
     set_raw(text, index, re.sub(r"^;+\s*", "", line.text) + (line.ending or text.newline))
@@ -187,9 +196,17 @@ def _nodes_entry(host_value: str, port: int) -> str:
 
 
 class Planner:
-    def __init__(self, ws: Workspace):
+    def __init__(self, ws: Workspace, servers: allstarlink.Servers | None = None):
         self.ws = ws
         self.effects = Effects()
+        self._servers = servers
+
+    @property
+    def servers(self) -> allstarlink.Servers:
+        """Where new registration and statpost_url lines point (by app_rpt version)."""
+        if self._servers is None:
+            self._servers = allstarlink.current()
+        return self._servers
 
     # ---- reading -------------------------------------------------------------
 
@@ -284,7 +301,7 @@ class Planner:
             return
         sec = self.section(number)
         if enabled:
-            sec.set("statpost_url", STATPOST_URL)
+            sec.set("statpost_url", self.servers.statpost_url)
         else:
             sec.unset("statpost_url")
             if self.info(number).statpost:
@@ -404,7 +421,7 @@ class Planner:
             _replace_in_line(text, placeholder[0], HTTP_PLACEHOLDER, value)
             return
         headers = find_headers(text, "registrations")
-        line = f"register => {value}{REGISTRATION_HOST}"
+        line = f"register => {value}{self.servers.registration}"
         if not headers:
             append_section(text, "registrations", [], [line])
             return
@@ -436,7 +453,8 @@ class Planner:
             regs = _lines_matching(text, _register_re(""), "general")
             after = regs[-1] if regs else last_var(text, headers[0])
             lead = "" if active else ";"
-            insert(text, after + 1, [f"{lead}register => {number}:{password}@{REGISTRATION_HOST}{text.newline}"])
+            host = self.servers.registration
+            insert(text, after + 1, [f"{lead}register => {number}:{password}@{host}{text.newline}"])
 
     def set_password(self, number: str, password: str) -> None:
         info = self.info(number)
@@ -835,11 +853,86 @@ class Planner:
 
     # ---- server-wide settings ------------------------------------------------------------
 
+    def _set_bindport(self, port: int) -> None:
+        """chan_iax2 opens each bindaddr as it reads it, using the bindport read
+        so far, so bindport has to come before the first bindaddr (the
+        dual-stack iax.conf has "bindaddr = 0.0.0.0" and "bindaddr = ::")."""
+        general = Section(self.ws, IAX, "general")
+        cat = general.require()
+        bindaddrs = [v for v in cat.vars if v.inherited_from is None and v.key.lower() == "bindaddr"]
+        ports = [v for v in cat.vars if v.inherited_from is None and v.key.lower() == "bindport"]
+        if bindaddrs and not ports:
+            first = bindaddrs[0]
+            text = self.ws.text(first.file)
+            insert(text, first.line, [var_line(text, "bindport", str(port), near=first.line)])
+            return
+        general.set("bindport", str(port))
+        if bindaddrs and ports and ports[-1].file == bindaddrs[0].file and ports[-1].line > bindaddrs[0].line:
+            self.effects.note("In iax.conf, bindport comes after bindaddr, so chan_iax2 binds the addresses before "
+                              "it reads the port. Move the bindport line above the bindaddr lines.", "warning")
+
+    def set_ipv6(self, enabled: bool) -> None:
+        """AllStarLink over IPv6 (app_rpt 3.11+), for the whole server.
+
+        app_rpt follows chan_iax2's bindings (IAXBINDING()): with an IPv6
+        bindaddr it registers, calls and takes calls over IPv6 as well as
+        IPv4. Off comments out the IPv6 bindaddr lines, leaving IPv4 only; on
+        brings them back, or adds the stock pair "bindaddr = 0.0.0.0" and
+        "bindaddr = ::" (asl3-asterisk-config's dual-stack update)."""
+        if not self.ws.exists(IAX):
+            raise PlanError(f"{IAX} was not found, so IPv6 cannot be changed.", "enabled", code="requirement")
+        if enabled and not allstarlink.dual_stack_supported():
+            raise PlanError("This version of app_rpt uses IPv4 only. IPv6 needs app_rpt 3.11 or later: update the "
+                            "system first.", "enabled", code="requirement")
+        if enabled == iax_ipv6(self.ws):
+            return
+        if enabled:
+            self._bind_ipv6()
+            for name in (HTTP_REG, IAX):
+                if self.ws.exists(name) and Section(self.ws, name, "general").category() is not None:
+                    general = Section(self.ws, name, "general")
+                    if not _ast_true(general.value("register_dual_stack")):
+                        general.set("register_dual_stack", "yes")
+            self.effects.note("After Asterisk restarts, the nodes register, call and take calls over IPv6 as well "
+                              "as IPv4.")
+        else:
+            cat = Section(self.ws, IAX, "general").require()
+            for v in cat.vars:
+                if v.key.lower() == "bindaddr" and bind_family(v.value) == 6:
+                    _comment(self.ws.text(v.file), v.line)
+            self.effects.note("After Asterisk restarts, the nodes use IPv4 only: they no longer register, call or "
+                              "take calls over IPv6.")
+        self.effects.restart = True
+
+    def _bind_ipv6(self) -> None:
+        cat = Section(self.ws, IAX, "general").require()
+        text = self.ws.text(cat.file)
+        commented = [i for i in _lines_matching(text, _COMMENTED_BINDADDR, "general")
+                     if bind_family(_COMMENTED_BINDADDR.match(text.lines[i].text)["value"]) == 6]
+        if commented:
+            for i in commented:
+                _uncomment(text, i)
+        else:
+            binds = [v for v in cat.vars if v.key.lower() == "bindaddr"]
+            if binds:
+                at = self.ws.text(binds[-1].file), binds[-1].line
+            else:
+                ports = [v for v in cat.vars if v.key.lower() == "bindport"]
+                at = (self.ws.text(ports[-1].file), ports[-1].line) if ports else (text, last_var(text, cat.line))
+            insert(at[0], at[1] + 1, [var_line(at[0], "bindaddr", "::", near=at[1])])
+        # An IPv6 binding alone would leave IPv4 out: keep the IPv4 one beside it.
+        cat = Section(self.ws, IAX, "general").require()
+        binds = [v for v in cat.vars if v.key.lower() == "bindaddr"]
+        if not any(bind_family(v.value) == 4 for v in binds):
+            first = binds[0]
+            target = self.ws.text(first.file)
+            insert(target, first.line, [var_line(target, "bindaddr", "0.0.0.0", near=first.line)])
+
     def set_iax_port(self, port) -> None:
         port = check_port(port)
         if port == iax_port(self.ws):
             return
-        Section(self.ws, IAX, "general").set("bindport", str(port))
+        self._set_bindport(port)
         nodes = self.ws.model(RPT).get("nodes")
         local = set(self.nodes())
         if nodes is not None:

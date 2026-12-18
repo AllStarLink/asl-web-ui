@@ -445,3 +445,114 @@ async def test_telemetry(api):
     assert node["telemetry"]["morse"]["settings"]["speed"]["value"] == "25"
     status_, body = await a.post("nodes/plan", {"op": "telemetry", "node": "1999", "settings": {"idtime": "10"}})
     assert status_ == 400 and body["field"] == "idtime"
+
+
+async def test_new_node_uses_dual_stack_servers_with_app_rpt_3_11(api, monkeypatch):
+    from asl_web_ui import servers
+    monkeypatch.setattr(servers, "installed_app_rpt", lambda: (3, 11, 0))
+    (api.etc / "rpt_http_registrations.conf").write_text("[general]\n\n[registrations]\n")
+    (api.etc / "iax.conf").write_text("[general]\nbindport = 4569\n")
+    a = await api.make()
+    _, status_, res = await a.change({"op": "first_run", "number": "2701", "password": "secret1",
+                                      "interface": "SimpleUSB", "duplex": 1, "callsign": "w1aw"})
+    assert status_ == 200 and res["applied"]
+    assert "register => 2701:secret1@provision.allstarlink.org" in (api.etc / "rpt_http_registrations.conf").read_text()
+    assert ";register => 2701:secret1@provision.allstarlink.org" in (api.etc / "iax.conf").read_text()
+    assert "statpost_url = https://beacon.allstarlink.org" in (api.etc / "rpt.conf").read_text()
+
+
+async def test_new_node_uses_legacy_servers_before_app_rpt_3_11(api):
+    (api.etc / "rpt_http_registrations.conf").write_text("[general]\n\n[registrations]\n")
+    a = await api.make()
+    await a.change({"op": "first_run", "number": "2701", "password": "secret1", "interface": "SimpleUSB", "duplex": 1})
+    assert "register => 2701:secret1@register.allstarlink.org" in (api.etc / "rpt_http_registrations.conf").read_text()
+    assert "statpost_url = http://stats.allstarlink.org/uhandler" in (api.etc / "rpt.conf").read_text()
+
+
+async def test_iax_port_goes_before_dual_stack_bindaddr(api):
+    # chan_iax2 binds each bindaddr with the bindport read so far.
+    (api.etc / "iax.conf").write_text("[general]\nbindaddr = 0.0.0.0\nbindaddr = ::\nregister_dual_stack = yes\n"
+                                      "disallow = all\n")
+    a = await api.make()
+    _, status_, res = await a.change({"op": "iax_port", "port": 4570})
+    assert status_ == 200 and res["applied"]
+    assert (api.etc / "iax.conf").read_text().startswith("[general]\nbindport = 4570\nbindaddr = 0.0.0.0\n")
+
+
+async def test_iax_port_after_bindaddr_is_flagged(api):
+    (api.etc / "iax.conf").write_text("[general]\nbindaddr = ::\nbindport = 4569\n")
+    a = await api.make()
+    plan, status_, _ = await a.change({"op": "iax_port", "port": 4570})
+    assert status_ == 200
+    assert any("bindport comes after bindaddr" in n["text"] for n in plan["notes"])
+
+
+DUAL_STACK_IAX = ("[general]\nbindport = 4569\n\nbindaddr = 0.0.0.0              ; Allow IPv4 connections\n\n"
+                  "bindaddr = ::                   ; Allow IPv4 *and* IPv6 connections\n\n"
+                  "register_dual_stack = yes\n\ndisallow = all\n")
+
+
+@pytest.fixture
+def app_rpt_3_11(monkeypatch):
+    from asl_web_ui import servers
+    monkeypatch.setattr(servers, "installed_app_rpt", lambda: (3, 11, 0))
+
+
+async def test_ipv6_off_and_on_again(api, app_rpt_3_11):
+    (api.etc / "iax.conf").write_text(DUAL_STACK_IAX)
+    a = await api.make()
+    plan, status_, res = await a.change({"op": "ipv6", "enabled": False})
+    assert status_ == 200 and res["applied"] and res["restart"]
+    iax = (api.etc / "iax.conf").read_text()
+    assert "\nbindaddr = 0.0.0.0" in iax and "\n;bindaddr = ::" in iax
+    assert any("IPv4 only" in n["text"] for n in plan["notes"])
+
+    _, status_, res = await a.change({"op": "ipv6", "enabled": True})
+    assert status_ == 200 and res["applied"]
+    assert (api.etc / "iax.conf").read_text() == DUAL_STACK_IAX
+    assert "register_dual_stack = yes" in (api.etc / "rpt_http_registrations.conf").read_text()
+
+    status_, body = await a.post("nodes/plan", {"op": "ipv6", "enabled": True})
+    assert status_ == 200 and body.get("unchanged"), body
+
+
+async def test_ipv6_on_for_a_config_without_bindaddr(api, app_rpt_3_11):
+    # iax.conf from before 3.11: no bindaddr, so chan_iax2 binds 0.0.0.0 alone.
+    (api.etc / "iax.conf").write_text("[general]\nbindport = 4569\ndisallow = all\n")
+    a = await api.make()
+    _, status_, _ = await a.change({"op": "ipv6", "enabled": True})
+    assert status_ == 200
+    iax = (api.etc / "iax.conf").read_text()
+    assert iax.startswith("[general]\nbindport = 4569\nbindaddr = 0.0.0.0\nbindaddr = ::\n"), iax
+    assert "register_dual_stack = yes" in iax
+
+
+async def test_ipv6_needs_app_rpt_3_11(api):
+    (api.etc / "iax.conf").write_text("[general]\nbindport = 4569\n")
+    a = await api.make()
+    status_, body = await a.post("nodes/plan", {"op": "ipv6", "enabled": True})
+    assert status_ in (400, 409) and "3.11" in body["message"], body
+    # Turning it off is always possible.
+    (api.etc / "iax.conf").write_text(DUAL_STACK_IAX)
+    _, status_, _ = await a.change({"op": "ipv6", "enabled": False})
+    assert status_ == 200
+
+
+async def test_ipv6_choice(api, monkeypatch):
+    from asl_web_ui import ipv6, servers
+
+    async def working():
+        return {"working": True, "address": "2001:db8::5", "error": None}
+    monkeypatch.setattr(ipv6, "native_ipv6", working)
+    (api.etc / "iax.conf").write_text("[general]\nbindport = 4569\n")
+    a = await api.make()
+    status_, body = await a.call("GET", "asterisk/ipv6")
+    assert status_ == 200, body
+    # app_rpt 3.10: no IPv6 to offer, whatever the network has.
+    assert body == {"supported": False, "enabled": False, "recommended": False,
+                    "native": {"working": True, "address": "2001:db8::5", "error": None}}
+
+    monkeypatch.setattr(servers, "installed_app_rpt", lambda: (3, 11, 0))
+    (api.etc / "iax.conf").write_text(DUAL_STACK_IAX)
+    _, body = await a.call("GET", "asterisk/ipv6")
+    assert body["supported"] and body["enabled"] and body["recommended"]

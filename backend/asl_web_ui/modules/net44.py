@@ -20,6 +20,12 @@ directory (SELECTION_FILE), so that when the IAX or VOTER port changes, the
 zone follows with the same choice (an after-apply step of node changes).
 Without that file (a zone made by hand), it is read from the zone.
 
+44Net Connect carries IPv4 only. With app_rpt 3.11 the nodes can also use
+the server's own IPv6 address, natively; whether they do is the "ipv6"
+node change (nodes/planner.py set_ipv6), proposed from the 44Net page as
+well as Asterisk › Settings (GET /api/v1/asterisk/ipv6 says whether it is on
+and whether this server's own IPv6 works).
+
 The tunnel's private key passes through here once, on its way to the
 helper. It is never logged, recorded or sent back.
 """
@@ -39,6 +45,7 @@ from asl_web_ui_priv import net44
 
 from ..asterisk_cli import AsteriskUnavailable, parse_rpt_registrations
 from ..configengine.edit import Workspace, module_state
+from ..ipv6 import address_ip, registration_family
 from ..nodes.info import iax_port
 from ..privileged import PRIV_KEY, PrivError
 from ..security import SETTINGS_KEY, USER_KEY
@@ -251,12 +258,8 @@ async def _public_ip() -> tuple[str | None, str | None]:
 
 
 def _on_44net(address: str) -> bool:
-    host = address.rsplit(":", 1)[0]
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return any(ip in net for net in net44.AMPRNET)
+    ip = address_ip(address)
+    return ip is not None and any(ip in net for net in net44.AMPRNET)
 
 
 @routes.get("/api/v1/net44/check")
@@ -266,7 +269,10 @@ async def check(request: web.Request) -> web.Response:
     public_ip, ip_error = await _public_ip()
     regs, reg_error = [], None
     try:
-        regs = [{"node": r.username, "perceived": r.perceived, "state": r.state, "on_44net": _on_44net(r.perceived)}
+        # The family comes from the server's address, which app_rpt always
+        # prints: an unregistered row's perceived address is "<Unregistered>".
+        regs = [{"node": r.username, "host": r.host, "perceived": r.perceived, "state": r.state,
+                 "on_44net": _on_44net(r.perceived), "family": registration_family(r.host, r.perceived)}
                 for r in parse_rpt_registrations(await request.app[CLI_KEY].run("rpt show registrations"))]
     except AsteriskUnavailable as exc:
         reg_error = f"Asterisk is not running ({exc})."

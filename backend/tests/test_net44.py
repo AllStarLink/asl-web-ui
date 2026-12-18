@@ -439,8 +439,40 @@ async def test_check(host, monkeypatch):
     status_, body = await a.call("GET", "net44/check")
     assert status_ == 200, body
     assert body["public_ip"] == "44.31.12.34" and body["public_ip_on_44net"] is True
-    assert body["registrations"][0] == {"node": "63001", "perceived": "203.0.113.24:4569", "state": "Registered",
-                                        "on_44net": False}
+    assert body["registrations"][0] == {"node": "63001", "host": "52.21.169.197:443", "perceived": "203.0.113.24:4569",
+                                        "state": "Registered", "on_44net": False, "family": 4}
+
+
+async def test_check_unregistered_ipv6_row(host, monkeypatch):
+    # An IPv6 registration that has not succeeded (IPv4-only network) has no
+    # perceived address: it is still an IPv6 row, by its server's address.
+    from test_asterisk import DUAL_STACK, FakeCLI
+    host.install()
+    cli = FakeCLI()
+    cli.output["rpt show registrations"] = DUAL_STACK
+    a = await host.make(cli=cli)
+
+    async def public_ip():
+        return "44.31.12.34", None
+    monkeypatch.setattr(web_net44, "_public_ip", public_ip)
+    _, body = await a.call("GET", "net44/check")
+    assert [(r["host"], r["perceived"], r["family"]) for r in body["registrations"]] == [
+        ("198.51.100.10:443", "203.0.113.24:4569", 4), ("[2001:db8::10]:443", "<Unregistered>", 6)]
+
+
+def test_registration_addresses_ipv4_and_ipv6():
+    # app_rpt 3.11 prints IPv6 addresses as [address]:port (ast_sockaddr_stringify).
+    from asl_web_ui.ipv6 import address_family
+    assert web_net44._on_44net("44.31.12.34:4569") and address_family("44.31.12.34:4569") == 4
+    assert not web_net44._on_44net("[2001:db8::1]:4569") and address_family("[2001:db8::1]:4569") == 6
+    assert address_family("2001:db8::1") == 6 and address_family("44.31.12.34") == 4
+    assert address_family("<Unregistered>") is None and not web_net44._on_44net("<Unregistered>")
+
+
+def test_split_routes_cover_old_and_new_servers():
+    for host in ("register.allstarlink.org", "stats.allstarlink.org", "provision.allstarlink.org",
+                 "beacon.allstarlink.org"):
+        assert host in net44.ROUTE_HOSTS
 
 
 def test_backups_never_hold_the_keyfile(tmp_path, monkeypatch):

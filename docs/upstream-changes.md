@@ -93,23 +93,28 @@ With `--json`, the script prints one JSON document on stdout and nothing else
 | `config.missing_registration` | No registration present for configured node(s): … | `nodes` |
 | `config.missing_configuration` | No configuration present for registrations for node(s): … | `nodes` |
 | `config.node_not_found` | Node N is not configured on this system (`--node` only) | `node` |
-| `public_ip.http_probe` | IP from URL reports: … / IP test to URL failed | `url`, `ip` (null on failure) |
-| `public_ip.iax_probe` | IP from HOST reports: … / IP test to HOST failed | `host`, `ip` (null on failure) |
-| `public_ip.http_consensus` | HTTP IP probes have / DO NOT have consensus | `ips` |
-| `public_ip.iax_consensus` | IAX IP probes have / DO NOT have consensus | `ips` |
+| `public_ip.http_probe` | IP from URL reports: … / IP test to URL failed. IPv4 probes go to conntest-east1/west1/west2, IPv6 probes to conntest-east1-v6/west2-v6; IPv6 probes are listed only if at least one IPv6 probe answered | `url`, `ip` (null on failure), `family` (4 or 6) |
+| `public_ip.iax_probe` | IP from HOST reports: … / IP test to HOST failed. Same hosts and IPv6 rule as `http_probe` | `host`, `ip` (null on failure), `family` (4 or 6) |
+| `public_ip.http_consensus` | HTTP IP probes have / DO NOT have consensus (IPv4 probes only) | `ips` |
+| `public_ip.iax_consensus` | IAX IP probes have / DO NOT have consensus (IPv4 probes only) | `ips` |
 | `public_ip.http_iax_match` | HTTP and IAX probes perceive the same IP / different IPs, likely CGNAT (warning) / not compared, not both IPv4 (info). Only when both have consensus; ASL3 #198 | `http_ip`, `iax_ip` |
+| `public_ip.ipv6_consensus` | IPv6 HTTP and IAX probes perceive the same IP (ok) / different IPs, temporary (privacy) addresses can cause this (warning) / no IPv6 connectivity to the test servers, IPv6 not tested (info) | `ips` |
 | `node.well_formed` | Node registration config is well-formed / range or host errors | `node`, `reghost` |
 | `node.registration_type` | Node registration type is HTTP/IAX | `type` |
-| `node.regserver_reachable` | register.allstarlink.org is (un)reachable | — |
-| `node.registration_state` | HTTP/IAX registration state is … / no apparent attempt | `type`, `state` |
-| `node.perceived_address` | Perceived IAX IP:PORT for this node is … | `address` |
-| `node.registrar` | Registered to NAME - IP | `name`, `ip` |
+| `node.regserver_reachable` | HOST is (un)reachable (via HTTP); HOST is the node's reghost (register.allstarlink.org or provision.allstarlink.org), or register.allstarlink.org if the reghost is malformed | `host` |
+| `node.registration_state` | HTTP/IAX registration state [over IPv4/IPv6] is … / no apparent attempt. With app_rpt 3.11 `register_dual_stack = yes` there is one per address family; a failed IPv6 registration beside a working IPv4 one is a warning when this server has no IPv6, otherwise an error | `type`, `state`, `family` (4, 6 or null) |
+| `node.perceived_address` | Perceived HTTP/IAX IP:PORT [over IPv4/IPv6] for this node is … (one per successful registration) | `address`, `family` |
+| `node.registrar` | Registered [over IPv4/IPv6] to NAME - IP, or … to IP (no reverse DNS name) (one per successful registration) | `name` (null without a PTR record), `ip`, `family` |
 | `node.bindport_missing` | bindport does not appear to be set in iax.conf (info; 4569 is assumed) | `file` |
 | `node.udp_port` | Server-set UDP port matches / does not match bindport | `registered_port`, `bindport` |
 | `node.stats_unavailable` | No stats available / stats missing fields | `reason` |
 | `node.registered_recently` | Node registration within 10 minutes / not registered in last 10 minutes | `registered_at` |
 | `node.ip_last_changed` | Last time IP changed was … | `changed_at` |
-| `node.inbound_reachability` | Incoming connections to IAX … successful / failed / nodeping not responding / not tested | `status`, `rtt_ms` |
+| `node.dns_registration` | AllStarLink DNS publishes node N at TARGET port P (ok) / no SRV record, addresses not checked (warning) / DNS lookup failed (warning) | `target`, `port` |
+| `node.dns_ipv4` | Published A record(s) vs this server's public IPv4 (IAX probe consensus, else HTTP): match (ok) / mismatch, proxy or change not registered yet (warning) / A published but public IPv4 unknown (warning) / no A while this server has IPv4 (warning) / neither (info) / lookup failed (warning). Only when `node.dns_registration` is ok | `published` (list; null if the lookup failed), `public_ip` |
+| `node.dns_ipv6` | Same for AAAA and the public IPv6 (`public_ip.ipv6_consensus`), except: no AAAA is info (registered over IPv4 only); a mismatch may also be a temporary (privacy) address | `published`, `public_ip` |
+| `node.inbound_reachability` | IPv4: incoming connections to IAX … successful / failed / no IPv4 address / test service not responding or rate-limited / not tested | `status`, `address`, `port`, `rtt_ms`, `reason`, `retry_after` |
+| `node.inbound_reachability_ipv6` | IPv6: incoming connections to IAX … successful / failed / no IPv6 address / not tested. Only when nodeprobe completed a check of a registered node | `status`, `address`, `port`, `rtt_ms`, `reason`, `retry_after` |
 | `node.checks_stopped` | Stopping node checks due to registration failure | — |
 | `run.permission_denied` | Access denied: script must run as root or asterisk | `user` |
 | `run.internal_error` | Unexpected error (`--json` only; the run is aborted) | `type` |
@@ -120,9 +125,21 @@ Fixed values:
 - `node.stats_unavailable` `reason`: `no_stats`, `no_node`, `no_server`,
   `no_udpport`, `no_registration_info`, `no_regseconds`. `no_stats` prints
   as an error but counts as a warning in the text mode's per-node total.
-- `node.inbound_reachability` `status`: `ok`, `unreachable`,
-  `nodeping_unavailable`, `not_registered`, `unknown`. `rtt_ms` is null
-  unless `status` is `ok`.
+- `node.inbound_reachability` `status`: `ok`, `unreachable`, `no_address`,
+  `not_tested`, `nodeping_unavailable`, `not_registered`, `unknown`.
+  `node.inbound_reachability_ipv6` `status`: `ok`, `unreachable`,
+  `no_address`, `not_tested`, `unknown`. Both come from
+  nodeprobe.allstarlink.org (`nodeping_unavailable` keeps its name for
+  compatibility). Levels: `unreachable` is an error on either family;
+  `no_address` is info when the other family has an address, otherwise a
+  warning; `not_tested` (a problem on the service's side), `unknown`,
+  `nodeping_unavailable` and `not_registered` are warnings. `rtt_ms` is
+  null unless `status` is `ok`. `reason` is the probe failure for
+  `unreachable` (`timeout`, `refused`, `no_route`, `bad_reply`) and
+  `not_tested` (`prober_no_route`, `internal`), the service problem for
+  `nodeping_unavailable` (`rate_limited`, `dns_unavailable`, `bad_node`,
+  `no_response`), otherwise null. `retry_after` (seconds) is set only for
+  `nodeping_unavailable`.
 - `node.registration_state` `state` is null when there was no registration
   attempt.
 

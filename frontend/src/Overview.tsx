@@ -182,9 +182,31 @@ function SystemStatsList({ status }: { status: Status | null }) {
   );
 }
 
+// With dual-stack registration (app_rpt 3.11) a node registers over IPv4 and IPv6 separately; it is
+// registered when either is. The family that is not shows beside it.
+function failedFamilies(node: Status["nodes"][number]) {
+  const families = node.families ?? [];
+  return families.length > 1 ? families.filter((f) => f.state !== "Registered") : [];
+}
+
 export function RegistrationLabel({ node }: { node: Status["nodes"][number] }) {
   if (node.private) return <Label icon={<LockIcon />}>Private · not registered</Label>;
-  if (node.registration === "Registered") return <Label color="green" icon={<CheckCircleIcon />}>Registered</Label>;
+  if (node.registration === "Registered") {
+    const families = node.families ?? [];
+    const failed = failedFamilies(node);
+    if (families.length < 2) return <Label color="green" icon={<CheckCircleIcon />}>Registered</Label>;
+    if (failed.length === 0)
+      return <Label color="green" icon={<CheckCircleIcon />}>Registered · IPv4 and IPv6</Label>;
+    const ok = families.find((f) => f.state === "Registered");
+    return (
+      <span className="asl-buttons">
+        <Label color="green" icon={<CheckCircleIcon />}>Registered · IPv{ok?.family}</Label>
+        {failed.map((f) => (
+          <Label key={f.family} color="orange" icon={<ExclamationTriangleIcon />}>IPv{f.family}: {f.state}</Label>
+        ))}
+      </span>
+    );
+  }
   return (
     <Label color="orange" icon={<ExclamationTriangleIcon />}>
       {node.registration ?? "No registration"}
@@ -211,6 +233,18 @@ function Health({ status }: { status: Status | null }) {
         ? { ok: true, text: `Node ${n.node} is registered` }
         : { ok: false, text: `Node ${n.node} is not registered`, sub: n.registration ?? "No registration attempt" },
     );
+    if (n.registration === "Registered") {
+      for (const f of failedFamilies(n)) {
+        items.push({
+          ok: false,
+          text: `Node ${n.node} is not registered over IPv${f.family}`,
+          sub: f.family === 6
+            ? `${f.state}. Other nodes still reach it over IPv4. If this server has no IPv6, turn IPv6 off in `
+              + "Asterisk › Settings."
+            : `${f.state}. Other nodes still reach it over IPv6, but IPv4-only nodes cannot.`,
+        });
+      }
+    }
   }
   return (
     <List isPlain className="asl-health">
