@@ -29,6 +29,8 @@ from aiohttp import web
 from asl_web_ui_priv import dahdi
 
 from .. import authcheck, servers
+from ..configengine.edit import Workspace
+from ..nodes.info import iax_ipv6
 from ..privileged import PRIV_KEY, PrivError
 from ..security import SETTINGS_KEY, USER_KEY
 from ..systemd import unit_state
@@ -185,6 +187,9 @@ async def connectivity(request: web.Request) -> web.Response:
         job.output("Checking the configuration, your public address and each node's registration. "
                    "This takes about 30 seconds…")
         result = await authcheck.run(tool)
+        # Whether the nodes use IPv6 (iax.conf) when the check ran: an IPv6 address AllStarLink still
+        # publishes after IPv6 was turned off fails the inbound test, and the advice differs.
+        result["ipv6_enabled"] = await asyncio.to_thread(iax_ipv6, Workspace(request.app[SETTINGS_KEY].config_dir))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w") as f:

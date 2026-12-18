@@ -22,6 +22,7 @@ async def test_connectivity_check_is_cached(env, tmp_path, monkeypatch):
     assert job["ok"] and job["result"]["result"] == "error", job
     _, after = await a.call("GET", "diagnostics")
     assert after["connectivity"]["result"] == "error"
+    assert after["connectivity"]["ipv6_enabled"] is False
     assert [s["node"] for s in after["connectivity"]["sections"] if s["id"] == "node"] == ["2701", "2702"]
 
 

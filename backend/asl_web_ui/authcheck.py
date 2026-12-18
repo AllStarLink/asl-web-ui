@@ -48,16 +48,23 @@ PATTERNS: list[tuple] = [
     ("public_ip.http_iax_match", r"HTTP and IAX probes perceive different IPs \((\S+) != (\S+)\)", ("http_ip", "iax_ip")),
     ("public_ip.http_iax_match", r"HTTP \((\S+)\) and IAX \((\S+)\) perceived IPs not compared", ("http_ip", "iax_ip")),
     ("public_ip.http_iax_match", r"HTTP and IAX probes perceive the same IP \((\S+)\)", ("http_ip",)),
+    ("public_ip.ipv6_consensus", r"IPv6 HTTP and IAX probes perceive the same IP", ()),
+    ("public_ip.ipv6_consensus", r"IPv6 probes perceive different IPs", ()),
+    ("public_ip.ipv6_consensus", r"No IPv6 connectivity to the AllStarLink test servers", ()),
     ("node.well_formed", r"Node registration config is well-formed", ()),
     ("node.well_formed", r"Node (\S+) is outside the numeric range", ("node",)),
     ("node.well_formed", r"Registration has \"node\" (\S+) which is not a number", ("node",)),
     ("node.well_formed", r"Registration has a reghost of '(.*)' which is not", ("reghost",)),
     ("node.registration_type", r"Node registration type is (\S+)", ("type",)),
-    ("node.regserver_reachable", r"(?:register|provision)\.allstarlink\.org is (?:reachable|unreachable)", ()),
-    ("node.registration_state", r"There is no apparent (HTTP|IAX) registration attempt", ("type",), {"state": None}),
-    ("node.registration_state", r"(HTTP|IAX) registration state is (.*)", ("type", "state")),
-    ("node.perceived_address", r"Perceived (?:HTTP|IAX) IP:PORT for this node is: (\S+)", ("address",)),
-    ("node.registrar", r"Registered to (.*) - (\S+)", ("name", "ip")),
+    ("node.regserver_reachable", r"((?:register|provision)\.allstarlink\.org) is (?:reachable|unreachable)", ("host",)),
+    ("node.registration_state", r"There is no apparent (HTTP|IAX) registration attempt", ("type",),
+     {"state": None, "family": None}),
+    # app_rpt 3.11's register_dual_stack: one registration per address family
+    ("node.registration_state", r"(HTTP|IAX) registration state(?: over IPv([46]))? is ([^;]*)", ("type", "family", "state")),
+    ("node.perceived_address", r"Perceived (?:HTTP|IAX) IP:PORT(?: over IPv([46]))? for this node is: (\S+)",
+     ("family", "address")),
+    ("node.registrar", r"Registered(?: over IPv([46]))? to (\S+) \(no reverse DNS name\)", ("family", "ip"), {"name": None}),
+    ("node.registrar", r"Registered(?: over IPv([46]))? to (.*) - (\S+)", ("family", "name", "ip")),
     ("node.udp_port", r"Server-set UDP port matches bindport", ()),
     ("node.udp_port", r"Registered UDP port does not match bindport in iax\.conf: (\S+) != (\S+)", ("registered_port", "bindport")),
     ("node.udp_port_note", r"(?:Mismatched IAX information|perform the external->internal|can be used to confirm inbound)", ()),
@@ -71,6 +78,31 @@ PATTERNS: list[tuple] = [
     ("node.registered_recently", r"Node (?:registration within|not registered in last) 10 minutes: (.*)", ("registered_at",)),
     ("node.ip_last_changed", r"Last time IP changed was (.*) UTC", ("changed_at",)),
     ("node.ip_last_changed", r"Last time IP change is unavailable", ()),
+    ("node.dns_registration", r"AllStarLink DNS publishes node \d+ at (\S+) port (\d+)", ("target", "port")),
+    ("node.dns_registration", r"AllStarLink DNS has no registration", ()),
+    ("node.dns_registration", r"DNS lookup of node \d+ failed", ()),
+    ("node.dns_ipv4", r"(?:DNS lookup of the IPv4 \(A\)|No IPv4 \(A\)|DNS publishes IPv4 |DNS IPv4 address)", ()),
+    ("node.dns_ipv6", r"(?:DNS lookup of the IPv6 \(AAAA\)|No IPv6 \(AAAA\)|DNS publishes IPv6 |DNS IPv6 address)", ()),
+    # nodeprobe (IPv4 and IPv6); before it, nodeping (IPv4 only)
+    ("node.inbound_reachability_ipv6", r"Incoming connections to IAX from other nodes is successful over IPv6 \((\S+)\)",
+     ("address",), {"status": "ok"}),
+    ("node.inbound_reachability_ipv6", r"Incoming connections to IAX from other nodes failed over IPv6 to (\S+): ",
+     ("address",), {"status": "unreachable"}),
+    ("node.inbound_reachability_ipv6", r"No IPv6 address is published for this node", (), {"status": "no_address"}),
+    ("node.inbound_reachability_ipv6", r"The inbound test service could not test IPv6", (), {"status": "not_tested"}),
+    ("node.inbound_reachability_ipv6", r"Nodeprobe is returning something I don't understand for IPv6", (),
+     {"status": "unknown"}),
+    ("node.inbound_reachability_ipv6", r"IAX ping test has a roundtrip time of (\d+)ms over IPv6", ("rtt_ms",)),
+    ("node.inbound_reachability", r"Incoming connections to IAX from other nodes is successful over IPv4 \((\S+)\)",
+     ("address",), {"status": "ok"}),
+    ("node.inbound_reachability", r"Incoming connections to IAX from other nodes failed over IPv4 to (\S+): ",
+     ("address",), {"status": "unreachable"}),
+    ("node.inbound_reachability", r"No IPv4 address is published for this node", (), {"status": "no_address"}),
+    ("node.inbound_reachability", r"The inbound test service could not test IPv4", (), {"status": "not_tested"}),
+    ("node.inbound_reachability", r"Nodeprobe is rate-limiting this address", (),
+     {"status": "nodeping_unavailable", "reason": "rate_limited"}),
+    ("node.inbound_reachability", r"Nodeprobe is not responding", (), {"status": "nodeping_unavailable"}),
+    ("node.inbound_reachability", r"Nodeprobe is returning something I don't understand", (), {"status": "unknown"}),
     ("node.inbound_reachability", r"Nodeping is not responding", (), {"status": "nodeping_unavailable"}),
     ("node.inbound_reachability", r"Node is not perceived as registered; not tested", (), {"status": "not_registered"}),
     ("node.inbound_reachability", r"Incoming connections to IAX from other nodes failed", (), {"status": "unreachable"}),
@@ -105,6 +137,13 @@ def _classify(message: str) -> tuple[str, dict]:
                 data["nodes"] = [n.strip() for n in data["nodes"].split(",") if n.strip()]
             if fid == "config.registration_lines":
                 data["count"] = 0 if data["count"] == "no" else int(data["count"])
+            if "family" in data:
+                data["family"] = int(data["family"])
+            elif fid in ("public_ip.http_probe", "public_ip.iax_probe"):
+                # the IPv6 test servers are the -v6 hosts
+                data["family"] = 6 if "-v6." in data.get("url", data.get("host", "")) else 4
+            elif fid in ("node.registration_state", "node.perceived_address", "node.registrar"):
+                data["family"] = None
             if fid == "public_ip.http_iax_match" and "iax_ip" not in data:
                 data["iax_ip"] = data.get("http_ip")  # "the same IP" names it once
             return fid, {**data, **fixed}
@@ -129,9 +168,12 @@ def parse_text(text: str) -> dict:
             sections.append(Section("run"))
         if fid in ("node.checks_stopped",):
             sections[-1].complete = False
-        if fid in ("public_ip.http_consensus", "public_ip.iax_consensus"):
-            probe = fid.replace("_consensus", "_probe")
-            data["ips"] = sorted({f["data"]["ip"] for f in sections[-1].findings if f["id"] == probe and f["data"].get("ip")})
+        if fid in ("public_ip.http_consensus", "public_ip.iax_consensus", "public_ip.ipv6_consensus"):
+            # the IPv4 consensus is per protocol; the IPv6 one is across both
+            family, probes = ((6, ("public_ip.http_probe", "public_ip.iax_probe")) if fid == "public_ip.ipv6_consensus"
+                              else (4, (fid.replace("_consensus", "_probe"),)))
+            data["ips"] = sorted({f["data"]["ip"] for f in sections[-1].findings
+                                  if f["id"] in probes and f["data"].get("ip") and f["data"].get("family") == family})
         sections[-1].findings.append({"id": fid, "level": level, "message": message, "data": data})
     result = _summarize([s.__dict__ for s in sections])
     if result["result"] == "aborted":

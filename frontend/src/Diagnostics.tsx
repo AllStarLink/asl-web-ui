@@ -46,6 +46,8 @@ export type Connectivity = {
   checked_at: number;
   duration: number;
   raw?: string;
+  // whether the nodes used IPv6 (iax.conf) when the check ran
+  ipv6_enabled?: boolean;
 };
 type DiagnosticsData = {
   connectivity: Connectivity | null;
@@ -55,8 +57,60 @@ type DiagnosticsData = {
   dahdi: { version: string; blockers: string[] } | null;
 };
 
+// Inbound reachability (nodeprobe), per address family. --json leaves out the advice
+// the text mode prints after a failure, so it is given here from the reason.
+function reachabilityHint(f: AuthFinding, c: Connectivity): string | null {
+  const d = f.data;
+  const ipv6 = f.id === "node.inbound_reachability_ipv6";
+  if (ipv6 && d.status === "unreachable" && c.ipv6_enabled === false)
+    return "IPv6 is off in Asterisk › Settings, but AllStarLink DNS still publishes this node's IPv6 address from "
+      + "when it was on. Other nodes that try it fall back to IPv4. AllStarLink drops it about two hours after the "
+      + "last IPv6 registration; run the check again then. If you want IPv6, turn it back on.";
+  const port = typeof d.port === "number" ? d.port : 4569;
+  switch (d.status) {
+    case "nodeping_unavailable":
+      if (d.reason === "rate_limited")
+        return typeof d.retry_after === "number"
+          ? `The inbound test service limits how often it tests one address. Run the check again in ${d.retry_after} `
+            + "seconds."
+          : "The inbound test service limits how often it tests one address. Run the check again in a minute.";
+      return "The inbound test service did not answer; it may be busy. Run the check again in a few minutes.";
+    case "not_registered":
+      return "AllStarLink does not see the node as registered yet, so the inbound test was skipped.";
+    case "not_tested":
+    case "unknown":
+      return "The inbound test service had a problem of its own; run the check again later.";
+    case "no_address":
+      return "AllStarLink publishes no address for this node, so other nodes cannot find it. Check its registration "
+        + "above.";
+    case "unreachable":
+      break;
+    default:
+      return null;
+  }
+  const where = typeof d.address === "string"
+    ? ` ${d.address} is the address AllStarLink publishes for this node; if it belongs to a proxy or tunnel, check `
+      + "that service too."
+    : "";
+  switch (d.reason) {
+    case "refused":
+      return `UDP port ${port} reaches a host, but nothing listens on it: check that ${ipv6 ? "the firewall lets it "
+        + "through to this server" : "the router forwards it to this server"} and that Asterisk is running.${where}`;
+    case "no_route":
+      return `The address cannot be reached: check this server's ${ipv6 ? "IPv6 " : ""}internet connection.${where}`;
+    case "bad_reply":
+      return `Something other than this node's Asterisk answered on UDP port ${port}: check the ${ipv6 ? "firewall"
+        : "port forwarding"} on your router.${where}`;
+  }
+  if (ipv6)
+    return `Other nodes cannot connect over IPv6. IPv6 needs no port forwarding, but the router's IPv6 firewall must `
+      + `allow incoming UDP port ${port} to this server's address, as must any firewall on the server.${where}`;
+  return `Other nodes cannot connect: forward UDP port ${port} (Asterisk › Settings) on your router to this server, `
+    + `and allow it in any firewall.${where}`;
+}
+
 // What to do about a problem, keyed on the check's finding id.
-function hint(f: AuthFinding): string | null {
+function hint(f: AuthFinding, c: Connectivity): string | null {
   if (f.level !== "error" && f.level !== "warning") return null;
   const d = f.data as Record<string, string>;
   switch (f.id) {
@@ -80,21 +134,31 @@ function hint(f: AuthFinding): string | null {
         + `${d.iax_ip ?? "another"}. This usually means your internet provider uses carrier-grade NAT (CGNAT), which `
         + "keeps other nodes from connecting in. Ask the provider for a public IPv4 address, or use a VPN or tunnel "
         + "service that gives the node one.";
+    case "public_ip.ipv6_consensus":
+      return "Different test services see different IPv6 addresses for this server. Temporary (privacy) IPv6 "
+        + "addresses can cause this; other nodes connect to the address the node registers with.";
     case "node.registration_state":
+      // app_rpt 3.11 registers over IPv4 and IPv6 separately; the password is the same for both
+      if (f.data.family === 6)
+        return "The IPv6 registration failed, so other nodes cannot reach this node over IPv6. Check this server's "
+          + "IPv6 connection. If it has no IPv6, turn IPv6 off in Asterisk › Settings.";
       return "Check the node password on the node's General tab against the AllStarLink portal.";
+    case "node.dns_registration":
+      return "Other nodes find this node through AllStarLink DNS. A node that registered in the last few minutes may "
+        + "not be published yet; run the check again later.";
+    case "node.dns_ipv4":
+    case "node.dns_ipv6":
+      return "The address AllStarLink publishes for this node is not the one the test services see for this server. "
+        + "That is expected behind a proxy or tunnel; otherwise the node has not re-registered since the address "
+        + "changed. Run the check again in a few minutes.";
     case "node.regserver_reachable":
       return "This server cannot reach the AllStarLink registration server: check its internet connection and DNS.";
     case "node.udp_port":
       return `AllStarLink sees port ${d.registered_port ?? "?"}, but Asterisk listens on ${d.bindport ?? "?"}. That is `
         + "fine if your router forwards one to the other; the inbound connection test below tells.";
     case "node.inbound_reachability":
-      if (d.status === "nodeping_unavailable")
-        return "The inbound test service did not answer; it may be busy. Run the check again in a few minutes.";
-      if (d.status === "not_registered")
-        return "AllStarLink does not see the node as registered yet, so the inbound test was skipped.";
-      if (f.level !== "error") return null;
-      return "Other nodes cannot connect: forward the IAX UDP port (Asterisk › Settings) on your router to this server, "
-        + "and allow it in any firewall.";
+    case "node.inbound_reachability_ipv6":
+      return reachabilityHint(f, c);
     case "run.internal_error":
       return "The check stopped with an unexpected error. Run it again; if it keeps happening, report the message "
         + "above to AllStarLink.";
@@ -139,7 +203,7 @@ function ConnectivityResult({ c }: { c: Connectivity }) {
                 <LevelIcon level={f.level} />
                 <span>
                   {f.message}
-                  {hint(f) && <span className="asl-sub asl-hint">{hint(f)}</span>}
+                  {hint(f, c) && <span className="asl-sub asl-hint">{hint(f, c)}</span>}
                 </span>
               </li>
             ))}
