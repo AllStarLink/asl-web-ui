@@ -59,13 +59,18 @@ export type Plan = {
   counts: Counts;
 };
 
+// A path relative to /etc/asterisk (custom/rpt/x.conf). Each part is encoded
+// but the slashes are kept: Apache answers 404 for an encoded slash (%2F)
+// unless AllowEncodedSlashes is set, which a conf snippet cannot do.
+const filePath = (name: string) => `config/files/${name.split("/").map(encodeURIComponent).join("/")}`;
+
 export const listFiles = () => get<{ files: FileSummary[] }>("config/files");
 export const listTree = () => get<{ dir: string; files: TreeEntry[]; truncated: boolean }>("config/tree");
 export const listSystemFiles = () => get<SystemFiles>("config/system-files");
-export const readFile = (name: string) => get<FileContent>(`config/files/${encodeURIComponent(name)}`);
+export const readFile = (name: string) => get<FileContent>(filePath(name));
 export const checkFile = (name: string, content: string) =>
-  post<{ findings: Finding[]; counts: Counts }>(`config/files/${encodeURIComponent(name)}/check`, { content });
+  post<{ findings: Finding[]; counts: Counts }>(`${filePath(name)}/check`, { content });
 export const planFile = (name: string, content: string, baseHash: string) =>
-  post<Plan>(`config/files/${encodeURIComponent(name)}/plan`, { content, base_hash: baseHash });
+  post<Plan>(`${filePath(name)}/plan`, { content, base_hash: baseHash });
 export const applyPlan = (id: string, confirmErrors = false) =>
   post<{ applied: boolean; snapshot: string }>(`changes/${encodeURIComponent(id)}/apply`, { confirm_errors: confirmErrors });
