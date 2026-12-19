@@ -121,6 +121,9 @@ decide authorization. Admins can tighten the policy with their own polkit rules.
   user, and failures are logged in a fail2ban-friendly format.
 - **Restore safety**
   - Only paths in the include list are extracted.
+  - The web can add to that list only paths in `/etc/asterisk` and
+    `/var/lib/asterisk` and those in the default list. Others are added on the
+    server. A restored copy of the list is held to the same rule.
   - Absolute paths, `..`, and links that point outside those paths are rejected.
   - A snapshot is taken before anything is overwritten.
 - **Web server headers:** Content-Security-Policy (scripts only from the site

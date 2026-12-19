@@ -123,7 +123,9 @@ allowed for the **asterisk** user by the polkit rule below.
 
 */var/asl-backups/*
 : Backups, shared with **asl-backup-menu** (same names and format). The
-  include list is */var/asl-backups/asl-backup-files*. Archives made by
+  include list is */var/asl-backups/asl-backup-files*. The web interface can
+  add paths in */etc/asterisk* and */var/lib/asterisk* to it, and those in
+  the default list; add any other path by editing the file. Archives made by
   asl-web-ui are readable only by root and the **asterisk** group.
 
 */var/lib/asl-web-ui/snapshots/*

@@ -188,3 +188,46 @@ async def test_large_files_are_not_opened(custom):
     (etc / "custom" / "big.conf").write_bytes(b";" * ((1 << 20) + 1))
     status_, body = await a.get("config/files/custom/big.conf")
     assert status_ == 413 and body["error"] == "too_large"
+
+
+async def test_main_files_that_are_links_are_not_opened(custom):
+    a, etc = custom
+    (etc.parent / "secret.conf").write_text("[x]\nkey = hidden\n")
+    (etc / "iax.conf").unlink()
+    (etc / "iax.conf").symlink_to(etc.parent / "secret.conf")
+    status_, body = await a.get("config/files/iax.conf")
+    assert status_ == 404 and "hidden" not in body
+    status_, listing = await a.get("config/files")
+    iax = next(f for f in listing["files"] if f["name"] == "iax.conf")
+    assert status_ == 200 and not iax["exists"] and iax["counts"] is None
+    for what in ("check", "plan"):
+        status_, _ = await a.post(f"config/files/iax.conf/{what}", {"content": "", "base_hash": ""})
+        assert status_ == 404
+    status_, plan = await a.post("config/files/voter.conf/plan", {"content": "[x]\n", "base_hash": "absent"})
+    assert status_ == 200 and "+[x]" in plan["diff"]  # a main file that does not exist yet can still be made
+
+
+async def test_file_list_does_not_read_a_linked_stream_or_lint_large_files(api):
+    a, etc = api
+    (etc / "iax.conf").unlink()
+    (etc / "iax.conf").symlink_to("/dev/zero")
+    (etc / "rpt.conf").write_bytes(b";" * ((1 << 20) + 1))
+    status_, listing = await a.get("config/files")
+    files = {f["name"]: f for f in listing["files"]}
+    assert status_ == 200 and not files["iax.conf"]["exists"]
+    assert files["rpt.conf"]["exists"] and files["rpt.conf"]["counts"] is None
+    status_, body = await a.post("config/files/rpt.conf/check", {"content": "[x]\n"})
+    assert status_ == 413 and body["error"] == "too_large"
+
+
+async def test_findings_do_not_quote_files_outside(custom):
+    a, etc = custom
+    (etc.parent / "secret.conf").write_text("[hidden1](hidden2)\nhidden3 = 1\nhidden3 = 2\n#include hidden4\n")
+    (etc / "custom" / "dup.conf").write_text("k = 1\nk = 2\n")
+    (etc / "custom" / "out.conf").symlink_to(etc.parent / "secret.conf")
+    for target in ("../secret.conf", str(etc.parent / "secret.conf"), "custom/out.conf"):
+        _, check = await a.post("config/files/rpt.conf/check", {
+            "content": f"#include {target}\n#include custom/dup.conf\n[1999](hidden9)\n"})
+        assert "hidden1" not in str(check) and "hidden2" not in str(check) and "hidden3" not in str(check)
+        assert "hidden4" not in str(check)
+        assert check["counts"]["error"] == 3  # still reported, as Asterisk rejects the file

@@ -168,6 +168,34 @@ def test_restore_does_not_follow_a_linked_parent(root):
     assert {"name": "etc/asterisk/custom/x.conf", "reason": "a parent directory is a link"} in res["data"]["skipped"]
 
 
+def test_restore_does_not_create_directories_through_a_linked_parent(root):
+    elsewhere = root / "elsewhere"
+    elsewhere.mkdir()
+    (root / "etc" / "asterisk" / "custom").symlink_to(elsewhere)
+    _archive(root, "ASL_parent.tgz", [
+        _file("etc/asterisk/rpt_http_registrations.conf"),
+        _file("etc/asterisk/custom/new/x.conf"),
+    ])
+    res = result("backup.restore", {"name": "ASL_parent.tgz"})
+    assert res["ok"] and not (elsewhere / "new").exists()
+    assert any(s["name"] == "etc/asterisk/custom/new/x.conf" for s in res["data"]["skipped"])
+
+
+def test_restore_does_not_change_a_linked_directory(root):
+    elsewhere = root / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    (root / "etc" / "asterisk" / "custom").symlink_to(elsewhere)
+    directory = _special("etc/asterisk/custom", tarfile.DIRTYPE)
+    directory[0].mode = 0o755
+    _archive(root, "ASL_directory.tgz", [
+        _file("etc/asterisk/rpt_http_registrations.conf"), directory,
+    ])
+    before = stat.S_IMODE(elsewhere.stat().st_mode)
+    res = result("backup.restore", {"name": "ASL_directory.tgz"})
+    assert res["ok"] and stat.S_IMODE(elsewhere.stat().st_mode) == before
+    assert any(s["name"] == "etc/asterisk/custom" for s in res["data"]["skipped"])
+
+
 def test_restore_refuses_non_asl3_archives_and_bad_names(root):
     _archive(root, "ASL_other.tgz", [_file("etc/asterisk/rpt.conf")])
     assert result("backup.restore", {"name": "ASL_other.tgz"})["code"] == "invalid"
@@ -266,6 +294,95 @@ def test_include_list_round_trip(root):
     res = result("backup.write_include_list", {"content": "/etc/asterisk\n", "expected_hash": first["hash"]})
     assert res["ok"]
     assert result("backup.write_include_list", {"content": "/", "expected_hash": first["hash"]})["code"] == "conflict"
+
+
+def _set_include_list(content):
+    current = result("backup.read_include_list")["data"]
+    return result("backup.write_include_list", {"content": content, "expected_hash": current["hash"]})
+
+
+@pytest.mark.parametrize("entry", [
+    "/", "/etc", "/etc/shadow", "etc/shadow", "/etc/asterisk/../shadow", "/etc/asterisk-other", "/etc/allmon3",
+    "/etc/asterisk/a/../b", "/etc/asterisk/x /etc/shadow", "/etc/asterisk/$(id)", "# comment\x0b/etc/shadow",
+])
+def test_include_list_refuses_other_paths(root, entry):
+    res = _set_include_list(f"/etc/asterisk\n{entry}\n")
+    assert res["code"] == "invalid", entry
+    assert not (root / "var" / "asl-backups" / "asl-backup-files").exists()
+
+
+def test_include_list_keeps_what_the_administrator_added(root):
+    path = root / "var" / "asl-backups" / "asl-backup-files"
+    path.parent.mkdir(parents=True)
+    path.write_text("/etc/asterisk\n/etc/other package.conf\n")
+    assert _set_include_list("# mine\n/etc/other package.conf\n/etc/asterisk/custom/\n/etc/sa818.conf\n")["ok"]
+    assert _set_include_list("/etc/asterisk\n")["ok"]
+    assert _set_include_list("/etc/asterisk\n/etc/other package.conf\n")["code"] == "invalid"  # removed: no longer kept
+
+
+def test_restore_cannot_widen_the_include_list(root):
+    marker = _file("etc/asterisk/rpt_http_registrations.conf")
+    name = "var/asl-backups/asl-backup-files"
+    for n, member in enumerate([_file(name, b"/etc/asterisk\n/etc/sudoers.d\n"),
+                                _special(name, tarfile.SYMTYPE, "/etc/asterisk/list")]):
+        _archive(root, f"ASL_w{n}.tgz", [marker, member])
+        res = result("backup.restore", {"name": f"ASL_w{n}.tgz"})["data"]
+        assert [s["name"] for s in res["skipped"]] == [name]
+        assert not (root / name).is_symlink() and "sudoers" not in (root / name).read_text()
+    _archive(root, "ASL_ok.tgz", [marker, _file(name, b"/etc/asterisk\n")])
+    assert result("backup.restore", {"name": "ASL_ok.tgz"})["data"]["skipped"] == []
+    assert (root / name).read_text() == "/etc/asterisk\n"
+
+
+def test_restore_checks_sa818_conf_as_the_editor_does(root):
+    marker = _file("etc/asterisk/rpt_http_registrations.conf")
+    name = "etc/sa818.conf"
+    for n, member in enumerate([_file(name, b"CURRENT_BAND=VHF\ntouch /tmp/x\n"),
+                                _file(name, b"CURRENT_BAND=$(id)\n"),
+                                _special(name, tarfile.SYMTYPE, "/etc/asterisk/rpt.conf")]):
+        _archive(root, f"ASL_s{n}.tgz", [marker, member])
+        res = result("backup.restore", {"name": f"ASL_s{n}.tgz"})["data"]
+        assert [s["name"] for s in res["skipped"]] == [name]
+        assert not os.path.lexists(root / name)
+    good = b"# SA818\nCURRENT_BAND=VHF\n"
+    _archive(root, "ASL_s.tgz", [marker, _file(name, good)])
+    assert result("backup.restore", {"name": "ASL_s.tgz"})["data"]["skipped"] == []
+    assert (root / name).read_bytes() == good
+
+
+def test_restored_links_cannot_lead_out_through_other_links(root):
+    (root / "etc" / "shadow").write_text("secret")
+    (root / "etc" / "asterisk" / "out").symlink_to(root / "etc")  # already there, not from the archive
+    _archive(root, "ASL_l.tgz", [
+        _file("etc/asterisk/rpt_http_registrations.conf"),
+        _file("etc/asterisk/a/b/c/x"),
+        _special("etc/asterisk/a/b/c/up", tarfile.SYMTYPE, "../../../../asterisk"),
+        _special("etc/asterisk/iax.conf", tarfile.SYMTYPE, "a/b/c/up/../shadow"),
+        _special("etc/sa818.conf", tarfile.SYMTYPE, "/etc/asterisk/a/b/c/up/../shadow"),
+        _special("etc/asterisk/voter.conf", tarfile.SYMTYPE, "out/shadow"),
+        _special("etc/asterisk/a/ok", tarfile.SYMTYPE, "../rpt.conf"),
+    ])
+    res = result("backup.restore", {"name": "ASL_l.tgz"})["data"]
+    assert {s["name"] for s in res["skipped"]} == {"etc/asterisk/iax.conf", "etc/sa818.conf", "etc/asterisk/voter.conf"}
+    for name in ("etc/asterisk/iax.conf", "etc/sa818.conf", "etc/asterisk/voter.conf"):
+        assert not os.path.lexists(root / name)
+    assert (root / "etc" / "asterisk" / "a" / "ok").read_text() == "[1999]\n"
+
+
+def test_backup_does_not_follow_links_out_of_asterisks_directories(root):
+    (root / "etc" / "shadow").write_text("secret")
+    (root / "etc" / "asterisk" / "link").symlink_to(root / "etc" / "shadow")
+    assert _set_include_list("/etc/asterisk/link\n/etc/asterisk/rpt.conf\n")["ok"]
+    made = result("backup.create")["data"]
+    assert made["skipped"] == ["/etc/asterisk/link"] and made["paths"] == ["/etc/asterisk/rpt.conf"]
+
+
+def test_backup_follows_a_moved_configuration_directory(root):
+    (root / "etc" / "asterisk").rename(root / "moved")
+    (root / "etc" / "asterisk").symlink_to(root / "moved")
+    assert _set_include_list("/etc/asterisk\n/etc/asterisk/rpt.conf\n")["ok"]
+    made = result("backup.create")["data"]
+    assert made["skipped"] == [] and made["paths"] == ["/moved", "/moved/rpt.conf"]
 
 
 # ---- files and ownership ---------------------------------------------------------------------

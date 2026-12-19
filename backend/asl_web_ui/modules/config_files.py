@@ -20,6 +20,7 @@ keeping the findings that are about it; a file nothing includes is not read
 by Asterisk, so it is not checked.
 """
 
+import errno
 import logging
 import os
 import pwd
@@ -69,15 +70,30 @@ class FileInfo:
     owner: str | None
     writable: bool
     utf8: bool
+    modified: int | None
 
 
 def _info(config_dir: str, name: str) -> FileInfo:
     path = os.path.join(config_dir, name)
-    data = Store.read(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        fd = None
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+        fd = None
+    data = None
     owner = None
     writable = False
+    modified = None
+    if fd is not None:
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if stat.S_ISREG(st.st_mode):
+                data = f.read(MAX_EDIT + 1)
+                modified = int(st.st_mtime)
     if data is not None:
-        st = os.stat(path)
         try:
             owner = pwd.getpwuid(st.st_uid).pw_name
         except KeyError:
@@ -88,7 +104,7 @@ def _info(config_dir: str, name: str) -> FileInfo:
         utf8 = True
     except UnicodeDecodeError:
         utf8 = False
-    return FileInfo(name, path, data, owner, writable, utf8)
+    return FileInfo(name, path, data, owner, writable, utf8, modified)
 
 
 def _top_level(name: str) -> bool:
@@ -154,9 +170,9 @@ def _resolve(config_dir: str, name: str) -> str | None:
 
 def _name(request: web.Request) -> str:
     name = request.match_info["name"]
-    if name in NAMES:
-        return name
     config_dir = request.app[SETTINGS_KEY].config_dir
+    if name in NAMES and not os.path.islink(os.path.join(config_dir, name)):
+        return name  # it may not exist yet
     path = _resolve(config_dir, name)
     if path is None or os.path.basename(name).startswith(TEMP_PREFIX) or not os.path.isfile(path):
         raise web.HTTPNotFound(text=f"Unknown configuration file: {name}")
@@ -187,9 +203,8 @@ async def list_files(request: web.Request) -> web.Response:
     for name, purpose in FILES:
         info = _info(config_dir, name)
         entry = {"name": name, "purpose": purpose, "exists": info.data is not None, "owner": info.owner,
-                 "writable": info.writable, "utf8": info.utf8, "counts": None, "modified": None}
-        if info.data is not None:
-            entry["modified"] = int(os.stat(info.path).st_mtime)
+                 "writable": info.writable, "utf8": info.utf8, "counts": None, "modified": info.modified}
+        if info.data is not None and len(info.data) <= MAX_EDIT:
             entry["counts"] = counts(_findings(config_dir, name))
         out.append(entry)
     return web.json_response({"files": out})
@@ -275,7 +290,9 @@ async def check_file(request: web.Request) -> web.Response:
     if not isinstance(content, str):
         raise web.HTTPBadRequest(text="content must be a string")
     config_dir = request.app[SETTINGS_KEY].config_dir
-    original = Store.read(os.path.join(config_dir, name))
+    original = _info(config_dir, name).data
+    if original is not None and len(original) > MAX_EDIT:
+        return error(413, "too_large", f"{name} is too large to check in the browser.")
     findings = _findings(config_dir, name, _restore_newlines(original, content))
     return web.json_response({"findings": [f.as_dict() for f in findings], "counts": counts(findings)})
 

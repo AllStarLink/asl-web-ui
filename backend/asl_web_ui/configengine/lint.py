@@ -61,6 +61,13 @@ def _rel(path: str, config_dir: str) -> str:
     return path if rel.startswith("..") else rel
 
 
+def _outside(path: str, config_dir: str) -> bool:
+    """A file Asterisk reads (through an #include or a link) that is not
+    really in the configuration directory. Findings never quote from one."""
+    real_dir = os.path.realpath(config_dir)
+    return os.path.commonpath([os.path.realpath(path), real_dir]) != real_dir
+
+
 def _lev(a: str, b: str) -> int:
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
@@ -81,7 +88,8 @@ def _from_problem(cfg: Config, p: Problem, config_dir: str) -> Finding:
             where = f"line {later.line + 1}" + ("" if later.file == p.file else f" of {_rel(later.file, config_dir)}")
             msg = f"Uses template [{d}] before it is defined ({where}). Templates must come first."
         else:
-            names = {c.name for c in cfg.categories}
+            hidden = {f for f in cfg.files if _outside(f, config_dir)}
+            names = {c.name for c in cfg.categories if c.file not in hidden}
             near = sorted((n for n in names if _lev(n.lower(), d.lower()) <= 2), key=lambda n: _lev(n, d))
             msg = f"Uses template [{d}], which is not defined in this file or the files it includes."
             if near:
@@ -115,6 +123,7 @@ def _from_problem(cfg: Config, p: Problem, config_dir: str) -> Finding:
 
 def lint(cfg: Config, config_dir: str = "/etc/asterisk") -> list[Finding]:
     findings = [_from_problem(cfg, p, config_dir) for p in cfg.errors + cfg.notes]
+    hidden = {f for f in cfg.files if _outside(f, config_dir)}
 
     # rpt.conf scheduler stanzas: app_rpt walks every line with
     # ast_variable_browse() (apps/app_rpt.c), so one macro scheduled at
@@ -140,9 +149,10 @@ def lint(cfg: Config, config_dir: str = "/etc/asterisk") -> list[Finding]:
                 if SCHEDULE_ENTRY.fullmatch(first.value) and SCHEDULE_ENTRY.fullmatch(var.value):
                     seen[key] = var
                     continue
+                section = "this section" if cat.file in hidden else f"[{cat.name}]"
                 findings.append(Finding(
                     "warning", "duplicate_key", _rel(var.file, config_dir), var.line + 1,
-                    f"{var.key} is set more than once in [{cat.name}]. This value (line {var.line + 1}) wins; "
+                    f"{var.key} is set more than once in {section}. This value (line {var.line + 1}) wins; "
                     f"the one on line {first.line + 1} is ignored.",
                     "ASL's Asterisk uses the last value of a key (ASL patch config_c_fix_template_inheritance_overrides, "
                     "ASTERISK-30370). Overriding a template value is normal and not flagged.",
@@ -165,6 +175,12 @@ def lint(cfg: Config, config_dir: str = "/etc/asterisk") -> list[Finding]:
             ))
         else:
             first_by_name[key] = cat
+
+    hidden_names = {_rel(f, config_dir) for f in hidden}
+    for f in findings:
+        if f.file in hidden_names:
+            f.message = "There is a problem on this line. The file is outside the configuration directory, so " \
+                        "nothing from it is shown here: check it on the server."
 
     order = {"error": 0, "warning": 1, "info": 2}
     findings.sort(key=lambda f: (order[f.severity], f.file, f.line or 0))

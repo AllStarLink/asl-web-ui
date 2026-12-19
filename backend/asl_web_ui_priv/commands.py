@@ -17,6 +17,7 @@ Restoring is stricter than asl-backup-menu (which untars over /):
 """
 
 import csv
+import errno
 import grp
 import hashlib
 import io
@@ -24,6 +25,7 @@ import os
 import posixpath
 import pwd
 import re
+import secrets
 import stat
 import subprocess
 import tarfile
@@ -98,6 +100,14 @@ DEFAULT_INCLUDE_LIST = """\
 # the AllStarLink servers are limited in size, so list configuration only.
 #
 """
+# Paths under these, and the paths in the default list, can be added to the
+# include list through the web. Backups and restores run as root, so any
+# other path has to be added by an administrator on the server. The asterisk
+# user can write in these directories.
+ASTERISK_DIRS = (CONFIG_DIR, "/var/lib/asterisk")
+# No spaces or shell characters: asl-backup-menu, a shell script, reads the list too.
+ENTRY_RE = re.compile(r"/?[A-Za-z0-9_.+:@~-]+(/[A-Za-z0-9_.+:@~-]+)*/?")
+MAX_INCLUDE_LIST = 64 * 1024
 
 Output = Callable[[str], None]
 
@@ -170,14 +180,45 @@ def include_text() -> str:
     return data.decode("utf-8", "replace") if data is not None else DEFAULT_INCLUDE_LIST
 
 
+def _entries(text: str) -> list[str]:
+    """The include list's lines as written, without comments and blanks."""
+    return [s for line in text.splitlines() if (s := line.strip()) and not s.startswith("#")]
+
+
+def _normal(entry: str) -> str:
+    return "/" + posixpath.normpath(entry).lstrip("/")
+
+
 def include_paths(text: str | None = None) -> list[str]:
     """Absolute paths from the include list, without comments and blanks."""
-    out = []
-    for line in (text if text is not None else include_text()).splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            out.append("/" + posixpath.normpath(line).lstrip("/"))
-    return out
+    return [_normal(e) for e in _entries(text if text is not None else include_text())]
+
+
+def _unapproved(text: str) -> list[str]:
+    """Entries of a new include list that only an administrator on the server
+    may add. Entries already in the list are kept."""
+    current, default = set(_entries(include_text())), set(include_paths(DEFAULT_INCLUDE_LIST))
+
+    def approved(entry: str) -> bool:
+        if entry in current:
+            return True
+        if not ENTRY_RE.fullmatch(entry) or ".." in entry.split("/"):
+            return False
+        path = _normal(entry)
+        return path in default or _within(path, list(ASTERISK_DIRS))
+
+    return [e for e in _entries(text) if not approved(e)]
+
+
+def _include_real(path: str) -> str | None:
+    """Where an include list path really is. Links are followed (an
+    administrator may have moved /etc/asterisk), but None for one that leads
+    out of a directory the asterisk user can write in."""
+    real = os.path.realpath(_path(path))
+    for directory in ASTERISK_DIRS:
+        if path.startswith(directory + "/") and not _within(real, [os.path.realpath(_path(directory))]):
+            return None
+    return real
 
 
 def _ensure_include_list() -> None:
@@ -194,13 +235,18 @@ def read_include_list(args: dict, output: Output) -> dict:
 
 
 def write_include_list(args: dict, output: Output) -> dict:
-    content = _str(args, "content", 64 * 1024)
+    content = _str(args, "content", MAX_INCLUDE_LIST)
     expected = _str(args, "expected_hash", 80)
     path = _path(INCLUDE_LIST)
     if _digest(_read(path)) != expected:
         raise CommandError("The include list changed meanwhile. Reload it and try again.", "conflict")
     if "\x00" in content:
         raise CommandError("The include list cannot contain NUL characters.", "invalid")
+    refused = _unapproved(content)
+    if refused:
+        raise CommandError(f"These paths cannot be added here: {', '.join(refused[:5])}. Only paths in "
+                           f"{' and '.join(ASTERISK_DIRS)}, and those in the default list, can be added in the web "
+                           f"interface. Add others on the server, in {INCLUDE_LIST}.", "invalid")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     _atomic_write(path, content.encode("utf-8"), 0o644, 0, 0)
     return {"hash": _digest(content.encode("utf-8"))}
@@ -234,7 +280,7 @@ def _create(name: str) -> dict:
     target = os.path.join(_path(BACKUP_DIR), name)
     fd, tmp = tempfile.mkstemp(prefix=".asl-web-ui-", suffix=".tgz", dir=_path(BACKUP_DIR))
     os.close(fd)
-    included = []
+    included, skipped = [], []
 
     def skip_archives(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
         if info.name.endswith(".tgz") or posixpath.normpath(info.name) in NEVER_BACKED_UP:
@@ -244,7 +290,10 @@ def _create(name: str) -> dict:
     try:
         with tarfile.open(tmp, "w:gz") as tar:
             for path in include_paths():
-                real = os.path.realpath(_path(path))
+                real = _include_real(path)
+                if real is None:
+                    skipped.append(path)
+                    continue
                 if not os.path.lexists(real):
                     continue
                 arc = os.path.relpath(real, ROOT)
@@ -258,7 +307,7 @@ def _create(name: str) -> dict:
         except FileNotFoundError:
             pass
         raise
-    return {"name": name, "size": os.path.getsize(target), "paths": included}
+    return {"name": name, "size": os.path.getsize(target), "paths": included, "skipped": skipped}
 
 
 def backup_create(args: dict, output: Output) -> dict:
@@ -345,6 +394,49 @@ def _within(rel: str, allowed: list[str]) -> bool:
     return any(rel == a or rel.startswith(a + "/") for a in allowed)
 
 
+def _climbs_back(link: str) -> bool:
+    """A link target with ".." after a directory name (a/../b), or in an
+    absolute path: if that directory is itself a link, ".." does not lead
+    where the text says."""
+    parts = [p for p in link.split("/") if p not in ("", ".")]
+    while parts and parts[0] == ".." and not link.startswith("/"):
+        parts.pop(0)
+    return ".." in parts
+
+
+def _link_inside(parent: str, link: str, allowed: list[str]) -> bool:
+    """Whether a link in the directory ``parent`` really leads to an allowed path."""
+    target = os.path.realpath(_path(link) if link.startswith("/") else os.path.join(parent, link))
+    return _within(target, [real for p in allowed if (real := _include_real(p)) is not None])
+
+
+def _include_list_problem(tar: tarfile.TarFile, m: tarfile.TarInfo) -> str | None:
+    """Why the archive's copy of the include list may not replace this server's."""
+    src = tar.extractfile(m) if m.isreg() else None
+    if src is None:
+        return "not a regular file"
+    if m.size > MAX_INCLUDE_LIST:
+        return "too large"
+    refused = _unapproved(src.read().decode("utf-8", "replace"))
+    if refused:
+        return f"it adds paths that can only be added on the server: {', '.join(refused[:5])}"
+    return None
+
+
+def _sa818_problem(tar: tarfile.TarFile, m: tarfile.TarInfo) -> str | None:
+    """Why the archive's sa818.conf may not be restored: the same check as
+    for editing it, as sa818-menu runs the file as a shell script."""
+    src = tar.extractfile(m) if m.isreg() else None
+    if src is None:
+        return "not a regular file"
+    if m.size > MAX_FILE:
+        return "too large"
+    for f in sa818.lint_text(src.read().decode("utf-8", "replace")):
+        if f["severity"] == "error":
+            return f"line {f['line']}: {f['message']}"
+    return None
+
+
 def _restore_plan(path: str) -> dict:
     """Which members would be written, and why others would not."""
     allowed = [p.lstrip("/") for p in include_paths()]
@@ -362,6 +454,12 @@ def _restore_plan(path: str) -> dict:
                 reason = "not in the include list"
             elif norm in NEVER_BACKED_UP:
                 reason = "never restored (holds a private key)"
+            elif norm == INCLUDE_LIST.lstrip("/"):
+                reason = _include_list_problem(tar, m)
+            elif norm == sa818.CONF.lstrip("/"):
+                reason = _sa818_problem(tar, m)
+            elif m.issym() and _climbs_back(m.linkname):
+                reason = "link target goes back up through another directory"
             elif m.issym():
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(norm), m.linkname)) \
                     if not m.linkname.startswith("/") else posixpath.normpath(m.linkname).lstrip("/")
@@ -378,14 +476,14 @@ def _restore_plan(path: str) -> dict:
     return {"files": files, "skipped": skipped, "members": members, "asl3": MARKER in [n for n, _ in members]}
 
 
-def _owner_for(dest: str, parent: str) -> tuple[int, int]:
+def _owner_for(parent_fd: int, name: str) -> tuple[int, int]:
     """Ownership for a restored file: never taken from the archive (a crafted
     archive could hand a configuration file to another local user). An
     existing file keeps its owner; a new one gets its directory's."""
     try:
-        st = os.lstat(dest)
+        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:
-        st = os.stat(parent)
+        st = os.fstat(parent_fd)
     return st.st_uid, st.st_gid
 
 
@@ -395,14 +493,46 @@ def _safe_mode(mode: int, directory: bool) -> int:
     return mode | (0o700 if directory else 0o600)
 
 
-def _safe_parent(rel: str) -> str | None:
-    """Create the member's parent directories; None if one is a link elsewhere."""
-    parent = posixpath.dirname(rel)
-    expected = os.path.normpath(_path(parent)) if parent else os.path.normpath(ROOT)
-    os.makedirs(expected, exist_ok=True)
-    if os.path.realpath(expected) != expected:
-        return None
-    return expected
+def _safe_parent(rel: str) -> int | None:
+    """Open the member's parent without following links, creating missing dirs."""
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in posixpath.dirname(rel).split("/"):
+            if not part:
+                continue
+            try:
+                os.mkdir(part, dir_fd=fd)
+            except FileExistsError:
+                pass
+            try:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                    raise
+                os.close(fd)
+                return None
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _atomic_write_at(parent_fd: int, name: str, data: bytes, mode: int, uid: int, gid: int) -> None:
+    tmp = f".asl-web-ui-{secrets.token_hex(12)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent_fd)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), mode)
+            _chown(f.fileno(), uid, gid)
+        os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+    except BaseException:
+        os.unlink(tmp, dir_fd=parent_fd)
+        raise
 
 
 CONFIG_PACKAGE = "asl3-asterisk-config"
@@ -436,44 +566,69 @@ def backup_restore(args: dict, output: Output) -> dict:
     plan = _restore_plan(path)
     if not plan["asl3"]:
         raise CommandError("The archive does not appear to have been made on an ASL3 system.", "invalid")
+    allowed = include_paths()  # before the restore can change the list
     before = _create(_new_name("_before-restore"))
     written, skipped, asterisk_written = 0, list(plan["skipped"]), False
     with tarfile.open(path, "r:gz") as tar:
         for rel, m in plan["members"]:
-            parent = _safe_parent(rel)
-            if parent is None:
+            parent_fd = _safe_parent(rel)
+            if parent_fd is None:
                 skipped.append({"name": rel, "reason": "a parent directory is a link"})
                 continue
-            dest = os.path.join(parent, posixpath.basename(rel))
-            uid, gid = _owner_for(dest, parent)
-            mode = _safe_mode(m.mode, m.isdir())
-            if m.isdir():
-                if os.path.lexists(dest) and not os.path.isdir(dest):
-                    skipped.append({"name": rel, "reason": "a file is in the way"})
+            try:
+                name = posixpath.basename(rel)
+                uid, gid = _owner_for(parent_fd, name)
+                mode = _safe_mode(m.mode, m.isdir())
+                if m.isdir():
+                    try:
+                        os.mkdir(name, dir_fd=parent_fd)
+                    except FileExistsError:
+                        pass
+                    try:
+                        child_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                    except OSError as exc:
+                        if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                            raise
+                        skipped.append({"name": rel, "reason": "a file or link is in the way"})
+                        continue
+                    try:
+                        os.fchmod(child_fd, mode)
+                        _chown(child_fd, uid, gid)
+                    finally:
+                        os.close(child_fd)
                     continue
-                os.makedirs(dest, exist_ok=True)
-                os.chmod(dest, mode)
-                _chown(dest, uid, gid)
-                continue
-            if os.path.isdir(dest) and not os.path.islink(dest):
-                skipped.append({"name": rel, "reason": "a directory is in the way"})
-                continue
-            if m.issym():
-                tmp = os.path.join(parent, f".asl-web-ui-link-{os.getpid()}")
-                if os.path.lexists(tmp):
-                    os.unlink(tmp)
-                os.symlink(m.linkname, tmp)
-                _chown(tmp, uid, gid, follow=False)
-                os.replace(tmp, dest)
-            else:
-                src = tar.extractfile(m)
-                if src is None:
-                    skipped.append({"name": rel, "reason": "unreadable"})
+                try:
+                    existing = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    existing = None
+                if existing is not None and stat.S_ISDIR(existing.st_mode):
+                    skipped.append({"name": rel, "reason": "a directory is in the way"})
                     continue
-                _atomic_write(dest, src.read(), mode, uid, gid)
-            written += 1
-            if rel.startswith(CONFIG_DIR.lstrip("/") + "/"):
-                asterisk_written = True
+                if m.issym():
+                    parent = os.readlink(f"/proc/self/fd/{parent_fd}")
+                    if not _link_inside(parent, m.linkname, allowed):
+                        skipped.append({"name": rel, "reason": "link points outside the include list"})
+                        continue
+                    tmp = f".asl-web-ui-link-{secrets.token_hex(12)}"
+                    os.symlink(m.linkname, tmp, dir_fd=parent_fd)
+                    try:
+                        if os.geteuid() == 0:
+                            os.chown(tmp, uid, gid, dir_fd=parent_fd, follow_symlinks=False)
+                        os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                    except BaseException:
+                        os.unlink(tmp, dir_fd=parent_fd)
+                        raise
+                else:
+                    src = tar.extractfile(m)
+                    if src is None:
+                        skipped.append({"name": rel, "reason": "unreadable"})
+                        continue
+                    _atomic_write_at(parent_fd, name, src.read(), mode, uid, gid)
+                written += 1
+                if rel.startswith(CONFIG_DIR.lstrip("/") + "/"):
+                    asterisk_written = True
+            finally:
+                os.close(parent_fd)
     update = update_config(output) if asterisk_written else {"updated": False, "reason": None}
     return {"written": written, "skipped": skipped, "before": before["name"], "update": update}
 

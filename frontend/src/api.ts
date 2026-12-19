@@ -26,6 +26,10 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   const headers: Record<string, string> = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (csrfToken && method !== "GET") headers["X-CSRF-Token"] = csrfToken;
+  // The browser resolves "." and ".." before sending, which would turn a
+  // name from the address bar into a request to another part of the site.
+  if (path.split("?")[0].split("/").some((part) => part === "." || part === ".."))
+    throw new ApiError(404, "not_found", "There is nothing with that name.");
   const resp = await fetch(`api/v1/${path}`, {
     method,
     headers,

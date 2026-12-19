@@ -415,7 +415,8 @@ function Settings() {
             <Form onSubmit={(e) => { e.preventDefault(); void save(); }}>
               <Content component="p">
                 One file or directory per line. Lines starting with <code>#</code> are comments. asl-backup-menu uses
-                the same list.
+                the same list. Paths in <code>/etc/asterisk</code> and <code>/var/lib/asterisk</code> can be added here;
+                add others on the server, in <code>/var/asl-backups/asl-backup-files</code>.
               </Content>
               <PlainTextArea aria-label="Include list" value={text} onChange={(_e, v) => setText(v)} rows={16}
                              className="asl-mono" resizeOrientation="vertical" />

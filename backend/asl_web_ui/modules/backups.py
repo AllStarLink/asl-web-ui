@@ -287,6 +287,8 @@ async def create_backup(request: web.Request) -> web.Response:
         job.output("Creating the backup…")
         made = await _priv(request, "backup.create")
         job.output(f"Created {made['name']} ({made['size']} bytes).")
+        for path in made.get("skipped", []):
+            job.output(f"Left out {path}: it is a link to somewhere else.")
         _audit(request, "create backup", "done", [made["name"]])
         if upload:
             node, password = cloud_credentials(settings.config_dir)
