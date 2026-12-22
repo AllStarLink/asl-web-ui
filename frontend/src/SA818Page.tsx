@@ -359,8 +359,9 @@ export function SA818Tab({ hardware }: { hardware: Hardware }) {
           <Card>
             <CardTitle>Audio filters</CardTitle>
             <CardBody>
+              <Content component="p" className="asl-sub">By default, leave all these options enabled.</Content>
               <Form className="asl-node-form" onSubmit={(e) => e.preventDefault()}>
-                {onOff("CURRENT_EMPHASIS", "Pre-emphasis and de-emphasis")}
+                {onOff("CURRENT_EMPHASIS", "Output is Normal Audio (On) or Flat Audio (Off)")}
                 {onOff("CURRENT_FILTER_HIGH_PASS", "High-pass filter")}
                 {onOff("CURRENT_FILTER_LOW_PASS", "Low-pass filter")}
               </Form>

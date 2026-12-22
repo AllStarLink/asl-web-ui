@@ -44,7 +44,9 @@ async def test_defaults_before_anything_is_saved(module):
     module.install()
     a = await module.make()
     status_, body = await a.call("GET", "sa818")
-    assert status_ == 200 and body["saved"] is False and body["settings"] == sa818.DEFAULTS
+    assert status_ == 200 and body["saved"] is False and body["settings"] == sa818.NEW_INSTALL
+    assert all(body["settings"][k] == "Enabled"
+               for k in ("CURRENT_EMPHASIS", "CURRENT_FILTER_HIGH_PASS", "CURRENT_FILTER_LOW_PASS"))
     assert body["choices"]["ctcss"][0] == "None" and "754N" in body["choices"]["dcs"]
 
 
