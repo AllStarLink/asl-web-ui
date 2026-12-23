@@ -4,7 +4,7 @@
 # The checkout directory (asl-web-ui in CI, whatever it is locally).
 SRCNAME = $(notdir $(CURDIR))
 PKGNAME = asl-web-ui
-RELVER = 1.3
+RELVER = 1.4
 DEBVER = 1
 RELPLAT ?= deb$(shell lsb_release -rs 2> /dev/null)
 
