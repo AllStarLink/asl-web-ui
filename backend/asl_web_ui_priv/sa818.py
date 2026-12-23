@@ -64,6 +64,15 @@ DEFAULTS = {
     "CURRENT_PORT": "",
     "CURRENT_SPEED": "",
 }
+# A new install (no sa818.conf yet) starts with all three audio filters on:
+# normal (emphasized) audio, high-pass and low-pass. DEFAULTS above stay
+# sa818-menu's, for keys missing from a file it saved.
+NEW_INSTALL = {
+    **DEFAULTS,
+    "CURRENT_EMPHASIS": "Enabled",
+    "CURRENT_FILTER_HIGH_PASS": "Enabled",
+    "CURRENT_FILTER_LOW_PASS": "Enabled",
+}
 CHOICES = {
     "CURRENT_BAND": ["VHF", "UHF"],
     "CURRENT_BANDWIDTH": ["Narrow", "Wide"],

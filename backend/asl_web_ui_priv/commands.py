@@ -871,7 +871,9 @@ SA818_TOOL = sa818.TOOL
 
 def _sa818_saved() -> tuple[bool, dict[str, str]]:
     data = _read(_path(sa818.CONF))
-    return data is not None, sa818.parse(data.decode("utf-8", "replace") if data else "")
+    if data is None:
+        return False, dict(sa818.NEW_INSTALL)
+    return True, sa818.parse(data.decode("utf-8", "replace"))
 
 
 def sa818_read(args: dict, output: Output) -> dict:
